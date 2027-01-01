@@ -1,0 +1,17 @@
+# KeyLab'dan açılan zamanlanmış yedeği duraklatır ya da sürdürür; sonra yeniden okur.
+- name: Pause or resume the backup schedule
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Pause or resume the backup schedule
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: zamanac
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.backup_schedule_set"

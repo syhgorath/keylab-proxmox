@@ -866,8 +866,38 @@ def ayarla(i):
     print("%s: %s.%s" % (kim, ", ".join(metin), " Bir bölümü yeniden başlatınca geçerli olur." if bekleyen(tur, no) else ""))
 
 
+# VM'in içinde koşar: $1 yeni diskin seri numarası, $2 klasör. Diski yalnız seri numarasından bulur, boş değilse dokunmaz.
+BAGLA = r"""set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+disk=; i=0
+while :; do
+  for l in /dev/disk/by-id/*_"$1"; do [ ! -b "$l" ] || disk=$(readlink -f "$l"); done
+  [ -z "$disk" ] || break
+  i=$((i + 1)); [ "$i" -le 30 ] || { echo "yeni disk VM'de görünmedi" >&2; exit 1; }
+  sleep 1
+done
+[ "$(lsblk -nro NAME "$disk" | wc -l)" -eq 1 ] && [ -z "$(blkid -p "$disk" 2>/dev/null || true)" ] || { echo "yeni disk boş değil, biçimlendirilmedi" >&2; exit 1; }
+mkfs.ext4 -q "$disk"
+uuid=$(blkid -p -s UUID -o value "$disk")
+mkdir -p "$2"
+mount "$disk" "$2"
+[ -z "$(tail -c 1 /etc/fstab)" ] || echo >> /etc/fstab
+printf 'UUID=%s %s ext4 defaults,nofail 0 2\n' "$uuid" "$2" >> /etc/fstab
+systemctl daemon-reload >/dev/null 2>&1 || true
+"""
+
+
+def disk_bagla(no, seri, yol):
+    rc, out, err = kos("qm", "guest", "exec", no, "--timeout", "600", "--", "/bin/sh", "-c", BAGLA, "sh", seri, yol, sure=630)
+    try:
+        j = json.loads(out) if not rc else {"err-data": err}
+    except ValueError:
+        j = {"err-data": out}
+    return "" if j.get("exitcode") == 0 else temiz(sebep(str(j.get("err-data") or "")))
+
+
 def disk_ekle(i):
-    """VM'e biçimlendirilmemiş yeni disk, container'a `yol=/mnt/veri` altına bağlı yeni disk."""
+    """Yeni disk. `yol=/mnt/veri`: container'da zorunlu; VM'de yalnız KeyLab'ın kurduğu ve açık olanda, biçimlendirip bağlar. Yolsuz VM diski boş gelir."""
     tur, no, m = konuk(i)
     c, v, depo, boy, kim = api_ayar(tur, no), secenek(i, "yol"), str(i.get("depo", "")), re.fullmatch(r"disk=([1-9][0-9]{0,5})", str(i.get("boyut", ""))), "%s (%s)" % (m.get("name"), no)
     if not boy:
@@ -875,23 +905,31 @@ def disk_ekle(i):
     hazir_mi(tur, no, m, c)
     if {"vm": "images", "ct": "rootdir"}[tur] not in depolar().get(depo, ([],))[0]:
         raise Hata("Depo etkin değil ya da %s diski tutmuyor: %s" % (tur.upper(), temiz(depo)))
-    yol, deger = v.get("yol", ""), "%s:%s" % (depo, boy.group(1))
-    if (tur == "ct") != bool(yol):
-        raise Hata("Bağlanacak klasör container için gereklidir, VM'de yazılmaz.")
+    yol, deger, seri = v.get("yol", ""), "%s:%s" % (depo, boy.group(1)), "keylab" + os.urandom(6).hex()
+    if tur == "ct" and not yol:
+        raise Hata("Bağlanacak klasör container için gereklidir.")
+    if tur == "vm" and yol and not (bizim(tur, m) and m.get("status") == "running" and yanit(no)):
+        raise Hata("%s: disk yalnız KeyLab'ın kurduğu, açık ve yanıt veren VM'de klasöre bağlanır. Klasör yazmadan boş disk ekleyebilirsiniz." % kim)
     if yol:
         if not re.fullmatch(r"/(?:mnt|srv|opt|media|data|home|var/lib)(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,60}){1,4}", yol):
             raise Hata("Klasör /mnt/veri gibi olmalı (/mnt, /srv, /opt, /media, /data, /home ya da /var/lib altında).")
         if any(yol == e or yol.startswith(e + "/") or e.startswith(yol + "/") for e in (net_ayir(d).get("mp", "") for k, d in c.items() if re.fullmatch(r"mp[0-9]+", k)) if e):
             raise Hata("%s: bu klasöre zaten bir disk bağlı." % kim)
-        if m.get("status") == "running" and (icerde("ct", no, "ls", "-A", yol) or "").strip():           # üstüne bağlanınca içindekiler görünmez olur
+        if m.get("status") == "running" and (icerde(tur, no, "ls", "-A", yol) or "").strip():           # üstüne bağlanınca içindekiler görünmez olur
             raise Hata("%s: %s klasörü boş değil; boş ya da olmayan bir klasör yazın." % (kim, yol))
-        deger += ",mp=%s,backup=1" % yol
+        if tur == "vm" and (icerde(tur, no, "findmnt", "-n", yol) or icerde(tur, no, "findmnt", "--fstab", "-n", yol)):
+            raise Hata("%s: bu klasöre zaten bir disk bağlı." % kim)
+        deger += ",mp=%s,backup=1" % yol if tur == "ct" else ",discard=on,serial=" + seri
     ad = next((k for k in ("%s%d" % ("mp" if tur == "ct" else "scsi", n) for n in range(0 if tur == "ct" else 1, 31)) if k not in c), "")
     if not ad:
         raise Hata("%s: yeni disk için yer yok." % kim)
     rc, _, err = kos(KOMUT[tur][1], "set", no, "--" + ad, deger, sure=3600)
     if rc:
         raise Hata("%s: disk eklenemedi: %s" % (kim, sebep(err)))
+    hata = disk_bagla(no, seri, yol) if yol and tur == "vm" else ""
+    if hata:                                                                        # disk duruyor: okuma sürsün, kartta görünsün
+        print("UYARI: %s: disk eklendi (%s) ama klasöre bağlanamadı: %s. VM'i kapatıp diski silin, sonra yeniden deneyin." % (kim, ad, hata))
+        return
     print("%s: %s GB disk eklendi (%s).%s" % (kim, boy.group(1), ad, " %s klasöründe." % yol if yol else " VM'in içinde boş bir disk olarak görünür; biçimlendirip bağlamak size kalmış."))
 
 
@@ -1178,6 +1216,19 @@ def zaman_ekle(i):
     print("Zamanlandı: %s, depo %s, her birinden son %s yedek saklanır." % (ne_zaman, depo, v["sakla"]))
 
 
+def zaman_ac(i):
+    """`ayar`: acik=1|0. Duraklatılan zamanlama silinmez; sürdürülünce sıradaki saatini bekler."""
+    ad, v = str(i.get("zaman", "")), secenek(i, "acik").get("acik", "")
+    if v not in ("0", "1"):
+        raise Hata("İstek anlaşılamadı.")
+    if not re.fullmatch(r"keylab-[1-9][0-9]{0,3}", ad) or ad not in {z["id"] for z in zamanlar()}:
+        raise Hata("Bu zamanlama bulunamadı ya da KeyLab'dan açılmadı. Listeyi yeniden okuyun.")
+    rc, _, err = kos("pvesh", "set", "/cluster/backup/" + ad, "--enabled", v)
+    if rc:
+        raise Hata(sebep(err))
+    print("Zamanlanmış yedek %s." % ("sürüyor" if v == "1" else "duraklatıldı"))
+
+
 def zaman_sil(i):
     ad = str(i.get("zaman", ""))
     if not re.fullmatch(r"keylab-[1-9][0-9]{0,3}", ad) or ad not in {z["id"] for z in zamanlar()}:
@@ -1247,6 +1298,17 @@ def yedek_yaz(i):
         a += ["--storage", str(c.get("rootfs", "")).split(":")[0]]
     geri_yukle(y, no, *a)
     print("%s yedekteki hâline döndü. Kapalı durumda; başlatmak size kalmış." % kim)
+
+
+def yedek_koru(i):
+    """`ayar`: koru=1|0. Korunan yedeği ne zamanlanmış yedek ne de KeyLab siler."""
+    y, v = yedek_bul(i), secenek(i, "koru").get("koru", "")
+    if v not in ("0", "1"):
+        raise Hata("İstek anlaşılamadı.")
+    rc, _, err = kos("pvesh", "set", "/nodes/%s/storage/%s/content/%s" % (dugum(), y["vol"].split(":", 1)[0], y["vol"]), "--protected", v)
+    if rc:
+        raise Hata(sebep(err))
+    print("Yedek %s: %s" % ("artık korumalı" if v == "1" else "artık korumalı değil", y["vol"]))
 
 
 def yedek_sil(i):
@@ -1436,7 +1498,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

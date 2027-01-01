@@ -663,6 +663,60 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.storage_add"
       }
+    },
+    "backup_schedule_set": {
+      "cmd": "ansible-playbook playbooks/zaman-ac.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_schedule",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Zamanlanmış yedeği duraklatır ya da sürdürür. Duraklatılmışken yeni yedek alınmaz; alınmış yedekler durur."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.backup_schedule_set"
+      }
+    },
+    "backup_protect": {
+      "cmd": "ansible-playbook playbooks/yedek-koru.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_backup",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yedeğin korumasını açar ya da kaldırır. Koruması kalkan yedeği zamanlanmış yedek silebilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.backup_protect"
+      }
     }
   },
   "vars": [
@@ -726,7 +780,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "backup_restore, backup_overwrite ve backup_delete okur: yedeğin Proxmox'taki adı (`local:backup/vzdump-…`). KeyLab doldurur"
+      "description": "backup_restore, backup_overwrite, backup_delete ve backup_protect okur: yedeğin Proxmox'taki adı (`local:backup/vzdump-…`). KeyLab doldurur"
     },
     {
       "name": "proxmox_store",
@@ -747,14 +801,14 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add container'da okur: `yol=/mnt/veri`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`. KeyLab doldurur"
+      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`. KeyLab doldurur"
     },
     {
       "name": "proxmox_schedule",
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "backup_schedule okur: `gun=her saat=03:00 sakla=7 konuk=hepsi` (gün: her ya da mon,wed; konuk: hepsi ya da 101,102). backup_schedule_delete okur: `keylab-1`. KeyLab doldurur"
+      "description": "backup_schedule okur: `gun=her saat=03:00 sakla=7 konuk=hepsi` (gün: her ya da mon,wed; konuk: hepsi ya da 101,102). backup_schedule_delete ve backup_schedule_set okur: `keylab-1`. KeyLab doldurur"
     }
   ]
 }

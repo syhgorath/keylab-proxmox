@@ -80,14 +80,14 @@ Ubuntu sürümü (`26.04`, `24.04`); depo `proxmox_store`. Dosya adı ve SHA256 
 Boşlukla ayrılmış çiftler; yazılmayan değişmez. Kurulumu bitmemiş KeyLab konuğuna dokunulmaz.
 
 - `settings`: `acilis=1|0`; container'da `ip=dhcp` ya da `ip=192.168.1.50/24 gw=192.168.1.1` (`net0`, çalışırken de değişir, doluluk denetimi yeni container'daki gibidir); VM'de `iso=yok` ya da `cds[]`'ten bir ISO.
-- `disk_add`: boyut `proxmox_size`'da (`disk=20`), depo `proxmox_store`'da. Container'da `yol=/mnt/veri` gerekir; klasör boş ya da yok olmalı. VM'de disk boş ve biçimlendirilmemiş gelir.
+- `disk_add`: boyut `proxmox_size`'da (`disk=20`), depo `proxmox_store`'da. Container'da `yol=/mnt/veri` gerekir; klasör boş ya da yok olmalı. VM'de `yol` isteğe bağlıdır ve yalnız KeyLab'ın kurduğu, açık VM'de verilir: disk ext4 biçimlendirilir, klasöre bağlanır, `/etc/fstab`'a `nofail` ile yazılır (disk sonradan silinse de VM açılır). `yol` yoksa disk boş ve biçimlendirilmemiş gelir.
 - `clone`: `ad=web2`, depo `proxmox_store`'da. Konuk kapalı olmalı. Tam kopyadır. KeyLab'ın kurduğu konuğun kopyası ağ bağlantısı kesik olarak bir kez açılır, içinde `/etc/machine-id`, SSH sunucu anahtarı, ağ ayarında yazılı MAC adresi ve ad yenilenir, kapatılır. Yenilenemezse kopya durur ve uyarı yazılır. KeyLab'ın kurmadığı konuğun içine dokunulmaz.
 - `disk_delete`: `disk=scsi1 gb=500` (`disks[]`'ten). Konuk kapalı olmalı; boyut tutmazsa, disk snapshot'ta geçiyorsa ya da konuğun kendi diski değilse silinmez. Açılış diski silinemez. Geri alınamaz.
 - `storage_add`: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` (`backup`, `iso`, `vztmpl`, `images`, `rootdir`). Yalnız NFS; bağlanamazsa Proxmox eklemeyi geri alır.
 
 ## Zamanlanmış yedek: `proxmox_schedule`
 
-`backup_schedule`: `gun=her|mon,wed saat=03:00 sakla=7 konuk=hepsi|101,102`, depo `proxmox_store`'da. Proxmox'ta `keylab-<n>` kimlikli görev açılır. `sakla` Proxmox'un `keep-last` kuralıdır: o depodaki korumasız eski yedekleri, elle alınanları da, siler. `backup_schedule_delete` yalnız `keylab-<n>` siler; alınmış yedekler durur.
+`backup_schedule`: `gun=her|mon,wed saat=03:00 sakla=7 konuk=hepsi|101,102`, depo `proxmox_store`'da. Proxmox'ta `keylab-<n>` kimlikli görev açılır. `sakla` Proxmox'un `keep-last` kuralıdır: o depodaki korumasız eski yedekleri, elle alınanları da, siler. `backup_schedule_delete` yalnız `keylab-<n>` siler; alınmış yedekler durur. `backup_schedule_set` (`acik=1|0`, `proxmox_setting`'de) aynı kimliği duraklatır ya da sürdürür.
 
 ## Snapshot: `proxmox_snapshot`
 
@@ -107,6 +107,7 @@ Deponun snapshot desteklemesi gerekir (LVM-thin, ZFS, qcow2 destekler). ZFS'te y
 - `backup_restore`: yedeğin eski numarası boşsa o numarayla ve aynı ağ adresiyle (MAC) açılır. Doluysa yeni numara ve yeni MAC verilir; adı da kullanılıyorsa sonuna numara eklenir. KeyLab'ın kurduğu VM yeni numarayla açılınca kimliği `clone`'daki gibi yenilenir; eski MAC yedeğin içinden okunur. Diskler `proxmox_store` deposunda açılır, konuk başlatılmaz.
 - `backup_overwrite`: yalnız yedeğin alındığı, **kapalı** konuğun üstüne yazar; diskleri ve snapshot'ları gider. Ek diski ya da bağlı klasörü (`mp0`…) olan container reddedilir, çünkü Proxmox onları da siler.
 - `backup_delete`: `pvesm free`. Korumalı yedek silinmez.
+- `backup_protect`: `koru=1|0`, `proxmox_setting`'de. Korunan yedeği zamanlanmış yedeğin `keep-last` kuralı da silmez.
 
 Yedek ve geri yükleme SSH bağlantısı açıkken sürer (en çok 12 saat); bağlantı koparsa iş yarıda kalabilir.
 
