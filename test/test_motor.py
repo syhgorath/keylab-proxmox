@@ -40,6 +40,7 @@ if me == "pvesm" and a[0] == "free" and ":iso/" in a[1]:
     if s.get("silinmez"): bit(rc=s["silinmez"] - 1)
     s["iso"].remove(a[1]); bit()
 if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
+if me == "pvesm" and a[0] == "extractconfig": ol("okunamadi") if s.get("ayarsiz") else bit("boot: order=scsi0\nnet0: virtio=BC:24:11:AA:00:01,bridge=vmbr0\n\n[ilk]\nnet0: virtio=BC:24:11:AA:00:07,bridge=vmbr0")
 if me == "pvesm" and a[0] == "add":
     if s.get("nfsyok"): ol("create storage failed: mount error")
     s["depo"].append({"storage": a[2], "active": 0 if s.get("nfspasif") else 1, "content": a[-1]}); bit()
@@ -49,7 +50,8 @@ if me == "pvesh" and a[:2] == ["create", "/cluster/backup"]:
 if me == "pvesh" and a[0] == "delete": s["zaman"] = [z for z in s["zaman"] if z["id"] != a[1].split("/")[-1]]; bit()
 if me in ("qm", "pct") and a[0] == "clone":
     k = V if me == "qm" else C
-    k[a[2]] = {**k[a[1]], "name": a[4], "status": "stopped"}; bit()
+    k[a[2]] = {**k[a[1]], "name": a[4], "status": "stopped"}                                    # Proxmox kopyaya yeni MAC verir
+    k[a[2]].update({x: re.sub(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", "BC:24:11:FF:00:0" + x[-1], str(y)) for x, y in k[a[1]].items() if re.fullmatch("net[0-9]", x)}); bit()
 if me == "pvesh" and a[0] == "create":
     if s.get("indirhata"): print("TASK ERROR: checksum mismatch"); bit()
     s["iso"].append(a[1].split("/")[4] + ":iso/" + a[a.index("--filename") + 1]); bit("UPID:x")
@@ -87,7 +89,7 @@ if me == "vzdump":
 if me == "qmrestore" or a[0] == "restore":
     k, n, y = (V, a[1], a[0]) if me == "qmrestore" else (C, a[1], a[2])
     if n in k and "--force" not in a: ol("dolu")
-    k[n] = {**k.get(n, {"name": s["yedekadi"]}), "status": "stopped", "kaynak": y}; bit()
+    k[n] = {**k.get(n, {"name": s["yedekadi"], **s.get("yedekkonuk", {})}), "status": "stopped", "kaynak": y}; bit()
 if me in ("qm", "pct") and a[0] == "resize": bit()
 if me == "pveam": bit()
 if me == "pct" and a[0] == "create":
@@ -119,7 +121,7 @@ if me == "qm":
     if a[:2] == ["guest", "cmd"]: bit(s["ip"])
     if a[:2] == ["guest", "exec"]:
         k = a[a.index("--") + 1]
-        if k == "/bin/sh" and "machine-id" in a[-3]: open(b + "/betik", "w").write(V[n].get("net0", "")); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
+        if k == "/bin/sh" and any("machine-id" in x for x in a): open(b + "/betik", "w").write(V[n].get("net0", "") + " | " + " ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
         if k == "/bin/sh":
             if s.get("buyumez"): bit({"exitcode": 1, "exited": 1, "err-data": "x\nFAILED: kotu\n"})
             s["icerde"]["lsblk"] = s["buyumus"]; bit({"exitcode": 0, "exited": 1})
@@ -744,16 +746,32 @@ with tempfile.TemporaryDirectory() as tmp:
             kurulu()
             s = state()
             s["vm"]["200"] = s["vm"].pop("105")
-            s["vm"]["200"].update({"ide2": "none,media=cdrom", "ide3": "none,media=cdrom", "net0": "virtio=AA,bridge=vmbr0"})
+            s["vm"]["200"].update({"ide2": "none,media=cdrom", "ide3": "none,media=cdrom", "net0": "virtio=BC:24:11:AA:00:01,bridge=vmbr0", "net1": "virtio=BC:24:11:AA:00:02,bridge=vmbr0"})
             degis(**s, **kw)
             return dene("kopyala", ayar="ad=web2", depo="local-lvm", konuk="vm 200 web1")
         rc, ekran, c = vm_kopya()
         y = state()["vm"]["105"]
-        check("KeyLab VM'i: kimlik ağ kesikken yenilenir, kapalı ve bağlı bırakılır", (0, True, "virtio=AA,bridge=vmbr0,link_down=1", "virtio=AA,bridge=vmbr0", "stopped"), (rc, "yenilendi" in ekran, (b / "betik").read_text(), y["net0"], y["status"]) if rc == 0 else (rc, ekran))
+        check("KeyLab VM'i: kimlik ağ kesikken yenilenir, kapalı ve bağlı bırakılır", (0, True, "virtio=BC:24:11:FF:00:00,bridge=vmbr0,link_down=1 | web2 bc:24:11:aa:00:01=bc:24:11:ff:00:00 bc:24:11:aa:00:02=bc:24:11:ff:00:01", "virtio=BC:24:11:FF:00:00,bridge=vmbr0", "stopped"), (rc, "yenilendi" in ekran, (b / "betik").read_text(), y["net0"], y["status"]) if rc == 0 else (rc, ekran))
         check("kopyanın aslına dokunulmaz", [], [x for x in c if re.search(r"(set|start|stop|shutdown) 200\b", x)])
         rc, ekran, c = vm_kopya(kimlikrc=1)
         y = state()["vm"]["105"]
-        check("kimlik yenilenemezse uyarır, kapatır, ağı geri bağlar", (0, True, "stopped", "virtio=AA,bridge=vmbr0"), (rc, "UYARI: kopya duruyor" in ekran, y["status"], y["net0"]))
+        check("kimlik yenilenemezse uyarır, kapatır, ağı geri bağlar", (0, True, "stopped", "virtio=BC:24:11:FF:00:00,bridge=vmbr0"), (rc, "UYARI: kopya duruyor" in ekran, y["status"], y["net0"]))
+        kurulu()
+        etiket = state()["vm"]["105"]["tags"]
+
+        def vm_geri(ek={}, **kw):
+            setup(yedekkonuk={"tags": etiket, "kurulu": True, "net0": "virtio=BC:24:11:FF:00:00,bridge=vmbr0", **ek}, **kw)
+            return dene("yedekac", yedek=YV, depo="local-lvm")
+        YV = next(y["vol"] for y in json.loads(run("oku")[1])["backups"] if y["kind"] == "vm" and y["guest"] == "101" and y["vol"].startswith("local:"))
+        rc, ekran, c = vm_geri()
+        check("aslı duran VM yedeği: kimlik ve MAC yenilenir", (0, True, "virtio=BC:24:11:FF:00:00,bridge=vmbr0,link_down=1 | eski-105 bc:24:11:aa:00:01=bc:24:11:ff:00:00", "stopped", "virtio=BC:24:11:FF:00:00,bridge=vmbr0"),
+              (rc, "yenilendi" in ekran, (b / "betik").read_text(), state()["vm"]["105"]["status"], state()["vm"]["105"]["net0"]) if rc == 0 else (rc, ekran))
+        for ad, ek, kw in (("KeyLab'ın kurmadığı", {"tags": ""}, {}), ("kurulumu yarım", {"ide3": "local:iso/keylab-ayar-101.iso,media=cdrom"}, {}), ("ayarı okunamayan", {}, {"ayarsiz": True})):
+            rc, ekran, c = vm_geri(ek, **kw)
+            check("geri yüklenen %s VM açılmaz, uyarılır" % ad, (0, True, []), (rc, "UYARI: aslı durduğu" in ekran, [x for x in c if x.startswith("qm start")]))
+        yaz()
+        degis(depo=[{"storage": "yalniz-vm", "active": 1, "content": "vm-vol"}, {"storage": "yalniz-ct", "active": 1, "content": "backup,ct-vol"}])
+        check("yalnız bir disk türüne ayrılmış depo tanınır", (0, True, True), (lambda r, ct: (ct[0], "CT diski" in r[1], "pct clone" in ct[2][0]))(dene("kopyala", ayar="ad=x3", depo="yalniz-vm", **ISTEK_CT), dene("kopyala", ayar="ad=x3", depo="yalniz-ct", **ISTEK_CT)))
         kurulu()
         red("kurulumu bitmemiş", "kopyala", "tamamlayın", ayar="ad=web2", depo="local-lvm")
         check("kimlik betiği geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(r'KIMLIK = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)

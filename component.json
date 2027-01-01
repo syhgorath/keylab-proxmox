@@ -345,7 +345,7 @@
       "risk_vars": [],
       "confirm_in_app": true,
       "warnings": [
-        "Yedeği ayrı bir konuk olarak açar; var olan konuklara dokunmaz. Yeni konuk kapalı gelir.",
+        "Yedeği ayrı bir konuk olarak açar; var olan konuklara dokunmaz. Yeni konuk kapalı gelir; KeyLab'ın kurduğu VM aslı duruyorsa kimliği yenilensin diye bir kez ağsız açılıp kapatılır.",
         "Aslı duruyorsa ikisini aynı anda çalıştırmayın: adresleri çakışabilir."
       ],
       "outputs": {

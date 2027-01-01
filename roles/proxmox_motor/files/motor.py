@@ -227,8 +227,9 @@ def iso_sil(i):
 
 
 def depolar():
-    """Etkin depolar: {ad: (içerik türleri, boş GB, toplam GB)}"""
-    return {str(s["storage"]): (str(s.get("content", "")).split(","), int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
+    """Etkin depolar: {ad: (içerik türleri, boş GB, toplam GB)}. Yeni Proxmox depoyu yalnız VM ya da yalnız container diskine ayırabilir; genel adına çevrilir."""
+    genel = {"vm-vol": "images", "ct-vol": "rootdir"}
+    return {str(s["storage"]): ([genel.get(t, t) for t in str(s.get("content", "")).split(",")], int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
             for s in api("/nodes/%s/storage" % dugum()) if s.get("active") and DEPO.fullmatch(str(s.get("storage", "")))}
 
 
@@ -953,7 +954,8 @@ def guncellemeler():
         return None
 
 
-# kopyanın içinde koşar: aynı makine kimliğiyle DHCP aynı adresi verebilir, aynı SSH anahtarı iki sunucuyu ayırt edilemez yapar
+# kopyanın içinde koşar: aynı makine kimliğiyle DHCP aynı adresi verebilir, aynı SSH anahtarı iki sunucuyu ayırt edilemez yapar.
+# $1 yeni ad, gerisi eski=yeni MAC: Ubuntu kurucusu ağ ayarını MAC'e bağlar, kopyanın MAC'i başka olduğu için ağa çıkamazdı
 KIMLIK = r"""set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
@@ -966,11 +968,24 @@ if [ -n "$eski" ]; then
   yeni=$(sed "s/\b$eski\b/$1/g" /etc/hosts)
   printf '%s\n' "$yeni" > /etc/hosts
 fi
+shift
+for cift in "$@"; do
+  grep -rliF -- "${cift%=*}" /etc/netplan /etc/cloud/cloud.cfg.d /etc/systemd/network /etc/network /etc/NetworkManager/system-connections /etc/udev/rules.d 2>/dev/null |
+    while IFS= read -r dosya; do sed -i "s/${cift%=*}/${cift#*=}/Ig" "$dosya"; done
+done
 sync
 """
 
 
-def kimlik_yenile(tur, no, ad):
+def mac_ciftleri(eski, yeni):
+    """Aslının ve kopyanın ayarından `eski=yeni` MAC listesi."""
+    def mac(c, k):
+        m = re.search(r"(?:^|[=,])((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})(?:,|$)", str(c.get(k, "")))
+        return m.group(1).lower() if m else ""
+    return ["%s=%s" % (mac(eski, k), mac(yeni, k)) for k in sorted(yeni) if re.fullmatch(r"net[0-9]+", k) and mac(eski, k) and mac(yeni, k) and mac(eski, k) != mac(yeni, k)]
+
+
+def kimlik_yenile(tur, no, ad, macler):
     """Kopyayı ağa bağlamadan açar, kimliğini yeniler, kapatır."""
     komut, c = KOMUT[tur][1], api_ayar(tur, no)
     aglar = {k: str(d) for k, d in c.items() if tur == "vm" and re.fullmatch(r"net[0-9]+", k)}         # container'ın makine kimliğini Proxmox kopyalarken yeniler
@@ -988,14 +1003,14 @@ def kimlik_yenile(tur, no, ad):
     try:
         yap("açılamadı", komut, "start", no)
         if tur == "ct":
-            yap("kimlik yenilenemedi", "pct", "exec", no, "--", "/bin/sh", "-c", KIMLIK, "sh", ad)
+            yap("kimlik yenilenemedi", "pct", "exec", no, "--", "/bin/sh", "-c", KIMLIK, "sh", ad, *macler)
         else:
             son = time.monotonic() + int(os.environ.get("MOTOR_BEKLE", "300"))
             while not yanit(no):
                 if time.monotonic() > son:
                     raise Hata("yanıt vermedi")
                 time.sleep(min(5, max(0.01, son - time.monotonic())))
-            j = json.loads(yap("kimlik yenilenemedi", "qm", "guest", "exec", no, "--timeout", "60", "--", "/bin/sh", "-c", KIMLIK, "sh", ad) or "{}")
+            j = json.loads(yap("kimlik yenilenemedi", "qm", "guest", "exec", no, "--timeout", "60", "--", "/bin/sh", "-c", KIMLIK, "sh", ad, *macler) or "{}")
             if j.get("exitcode") != 0:
                 raise Hata("kimlik yenilenemedi: %s" % temiz(sebep(str(j.get("err-data") or ""))))
         yap("kapatılamadı", komut, "shutdown", no, "--timeout", "120")
@@ -1031,14 +1046,18 @@ def kopyala(i):
                 raise Hata("Kopyanın adresi değiştirilemedi: %s. Aslıyla aynı anda çalıştırmayın." % sebep(err))
             print("Aslı sabit IP'li; çakışmasın diye kopya adresini DHCP'den alacak.")
     if not bizim(tur, m):
-        print("UYARI: KeyLab'ın kurmadığı bir konuk. SSH sunucu anahtarı ve içinde yazılı ayarlar aslıyla aynı; ikisini aynı anda çalıştırmadan önce değiştirin.")
+        print("UYARI: KeyLab'ın kurmadığı bir konuk. SSH sunucu anahtarı ve içinde yazılı ayarlar aslıyla aynı; ağ ayarı eski MAC adresine bağlıysa ağa çıkamaz. İkisini aynı anda çalıştırmadan önce değiştirin.")
         return
+    kopya_kimligi(tur, yeni, ad, mac_ciftleri(c, yc))
+
+
+def kopya_kimligi(tur, no, ad, macler):
     try:
-        kimlik_yenile(tur, yeni, ad)
+        kimlik_yenile(tur, no, ad, macler)
     except Hata as e:
         print("UYARI: kopya duruyor ama kimliği yenilenemedi (%s). Aslıyla aynı anda çalıştırmayın ya da kopyayı silip yeniden deneyin." % e)
         return
-    print("Kopyanın makine kimliği, SSH sunucu anahtarı ve adı yenilendi. Kapalı durumda; başlatmak size kalmış.")
+    print("Kopyanın makine kimliği, SSH sunucu anahtarı, ağ ayarındaki MAC adresi ve adı yenilendi. Kapalı durumda; başlatmak size kalmış.")
 
 
 def snapshotlar(tur, no):
@@ -1195,6 +1214,14 @@ def yedek_ac(i):
         if rc:
             raise Hata("%s numarasıyla geri yüklendi ama adı değiştirilemedi: %s" % (no, sebep(err)))
     print("Yedek geri yüklendi: %s (%s). Kapalı durumda; başlatmak size kalmış." % (ad, no))
+    if dolu and tur == "vm":                                                        # --unique MAC'i değiştirir; container'ın ağ ayarını Proxmox kendisi yazar
+        c, (rc, eski, _) = api_ayar(tur, no), kos("pvesm", "extractconfig", y["vol"], sure=300)
+        macler = mac_ciftleri(dict(x.split(": ", 1) for x in eski.split("\n[")[0].splitlines() if x.startswith("net") and ": " in x), c) if not rc else []
+        m = next((m for t, n, m in hepsi if (t, n) == (tur, no)), {})
+        if not macler or not bizim(tur, m) or ayar_isosu(c, y["guest"]) or ayar_isosu(c, no):
+            print("UYARI: aslı durduğu için ağ adresi (MAC) yenilendi. İçindeki ağ ayarı eski MAC adresine bağlıysa ağa çıkamaz; konsoldan düzeltin.")
+            return
+        kopya_kimligi(tur, no, ad, macler)
 
 
 def yedek_yaz(i):
