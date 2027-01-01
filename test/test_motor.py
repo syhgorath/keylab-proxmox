@@ -95,6 +95,9 @@ if me == "qm":
     if a[:2] == ["guest", "cmd"]: bit(s["ip"])
     if a[:2] == ["guest", "exec"]:
         k = a[a.index("--") + 1]
+        if k == "/bin/sh":
+            if s.get("buyumez"): bit({"exitcode": 1, "exited": 1, "err-data": "x\nFAILED: kotu\n"})
+            s["icerde"]["lsblk"] = s["buyumus"]; bit({"exitcode": 0, "exited": 1})
         out = s["icerde"].get(os.path.basename(k))
         bit({"exitcode": 0 if out is not None else 1, "exited": 1, "out-data": out or ""})
 ol("beklenmeyen: " + me + " " + shlex.join(a))
@@ -110,7 +113,12 @@ PBS = "local:backup/vm/101/2026-12-31T01:02:03Z"
 
 def lsblk(**x):
     m = {"/boot/efi": 1, "/boot": 2, "/": 20, "/var": 35, "/var/log": 5, "/var/log/audit": 3, "/var/tmp": 2, "/home": 5, "[SWAP]": 2, **x}
-    return 'SIZE="1" MOUNTPOINT=""\n' + "".join('SIZE="%d" MOUNTPOINT="%s"\n' % (g * GIB, y) for y, g in m.items())
+    return "".join('NAME="sda%d" TYPE="%s" PKNAME="sda" SIZE="%d" MOUNTPOINT="%s"\n' % (n, "part" if y.startswith("/boot") else "lvm", g * GIB, y) for n, (y, g) in enumerate(m.items(), 1))
+
+
+def diskli(disk, parca, **x):
+    """lsblk çıktısı + disk (GB) ve son bölümü (GB)"""
+    return 'NAME="sda" TYPE="disk" PKNAME="" SIZE="%d" MOUNTPOINT=""\nNAME="sdb" TYPE="disk" PKNAME="" SIZE="%d" MOUNTPOINT=""\nNAME="sda9" TYPE="part" PKNAME="sda" SIZE="%d" MOUNTPOINT=""\n' % (disk * GIB, 500 * GIB, parca * GIB - 2 ** 21) + lsblk(**x)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -485,6 +493,39 @@ with tempfile.TemporaryDirectory() as tmp:
         setup()
         run("kur")
         check("kurulumu bitmemiş VM'in boyutu değişmez", (1, True), (lambda x: (x[0], "kurulumu tamamlayın" in x[2]))(run("boyut", boyut="cekirdek=1")))
+        def ic(metin, tur="docker", duzen="lvm", vmx=None, **kw):
+            x = {"lsblk": diskli(100, 77)}
+            kurulu(x, {"status": "running", "scsi0": "local-lvm:vm-105-disk-1,size=80G", "boot": "order=scsi0;ide2", "ide3": "none,media=cdrom", **(vmx or {})}, buyumus=diskli(100, 97, **({"/var": 55} if tur == "docker" else {"/": 40})), **kw)
+            s = state()
+            s["vm"]["105"]["description"] = s["vm"]["105"]["description"].replace("tur=docker", "tur=" + tur).replace("duzen=lvm", "duzen=" + duzen)
+            degis(**s)
+            rc, out, err = run("boyut", boyut=metin)
+            c = [x for x in calls().splitlines() if "/bin/sh" in x or x.startswith("qm guest exec") and "growpart" in x]
+            return rc, out + err, calls(), bool(c)
+
+        def kart():
+            return [(g["unused"], [k["result"] for k in g["checks"]][:1]) for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105"]
+        rc, ekran, cg, ic_ = ic("disk=100")
+        check("disk büyüyünce /var da büyür, kayıt yenilenir", (0, True, True, True, [(0, ["ok"])]), (rc, "/var büyüdü, şimdi 55 GB" in ekran, cg.rstrip().endswith("sh lvm sistem var") or " sh lvm sistem var" in cg, "var=55" in state()["vm"]["105"]["description"], kart()) if rc == 0 else (rc, ekran))
+        check("kayıttaki öbür bölümler ve anahtar değişmez", True, all(x in state()["vm"]["105"]["description"] for x in ("root=20", "log=5", "anahtar=SHA256:", "tur=docker")))
+        rc, ekran, cg, ic_ = ic("disk=100", tur="sunucu")
+        check("normal sunucuda / büyür", (0, True, True), (rc, " sh lvm sistem root" in cg, "root=40" in state()["vm"]["105"]["description"]))
+        rc, ekran, cg, ic_ = ic("disk=100", duzen="tek")
+        check("tek bölümde / büyür, kayda dokunulmaz", (0, True, False), (rc, " sh tek /" in cg, "--description" in cg))
+        rc, ekran, cg, ic_ = ic("disk=100", buyumez=True)
+        check("bölüm büyümezse disk büyümüş sayılır, neden yazılır, okuma sürer", (0, True, [(20, ["ok"])]), (rc, "UYARI: VM'in içindeki bölüm büyütülemedi: FAILED: kotu" in ekran, kart()))
+        rc, ekran, cg, ic_ = ic("bolum", buyumez=True)
+        check("Bölümü büyüt düşerse hata verir", (1, True), (rc, "FAILED: kotu" in ekran and "Traceback" not in ekran))
+        rc, ekran, cg, ic_ = ic("bolum")
+        check("Bölümü büyüt diske dokunmaz", (0, True, False), (rc, ic_, "qm resize" in cg))
+        rc, ekran, cg, ic_ = ic("disk=100", vmx={"status": "stopped"})
+        check("kapalı VM'de yalnız disk büyür, sonrası söylenir", (0, True, False, True), (rc, "qm resize 105 scsi0 100G" in cg, ic_, "Bölümü büyüt" in ekran))
+        check("kapalı VM'de Bölümü büyüt", (1, True, False), (lambda x: (x[0], "kapalı ya da yanıt" in x[1], x[3]))(ic("bolum", vmx={"status": "stopped"})))
+        check("işlemci değişince bölüme dokunulmaz", (0, False), (lambda x: (x[0], x[3]))(ic("cekirdek=1")))
+        setup()
+        for k in ("vm 101 eski", "ct 102 dns"):
+            check(f"KeyLab'ın kurmadığında Bölümü büyüt yok: {k}", (1, []), (run("boyut", boyut="bolum", konuk=k)[0], degistirdi()))
+        check("betik geçerli sh", (0, ""), (lambda x: (x.returncode, x.stderr))(subprocess.run(["/bin/sh", "-n"], input=re.search(r'BUYUT = r"""(.*?)"""', SCRIPT, re.S).group(1), capture_output=True, text=True)))
         setup()
         check("bekleyen değişiklik görünür", [("101", True), ("102", False)], [(g["id"], g["pending"]) for g in json.loads(run("oku")[1])["guests"]])
 
