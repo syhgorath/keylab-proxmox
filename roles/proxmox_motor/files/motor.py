@@ -1,4 +1,4 @@
-# Proxmox motoru: konukları (VM, CT) okur, güç durumunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler, snapshot alır, geri döner.
+# Proxmox motoru: konukları (VM, CT) okur, güç durumunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler, snapshot ve yedek alır, geri yükler.
 # Şema ve kurallar: docs/sema.md. Betik ve isteği (ISTEK, JSON metni) stdin'den gelir: parola ne komut satırında ne günlükte görünür.
 import base64
 import hashlib
@@ -13,6 +13,7 @@ import time
 
 KOK = os.environ.get("MOTOR_ROOT", "")            # yalnız test
 ETIKET, VG, GB, SEMA = "keylab-vm", "sistem", 1024 ** 3, 1
+UZUN = 12 * 3600                                  # yedek ve geri yükleme: büyük disk saatler sürebilir
 KOMUT = {"vm": ("qemu", "qm"), "ct": ("lxc", "pct")}        # tür → (API yolu, komut); yeni iş iki türde de buradan geçer
 os.environ["LC_ALL"] = "C"
 os.umask(0o077)
@@ -25,6 +26,9 @@ ISO = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}:iso/[A-Za-z0-9_.+-]{1,200}\.iso"
 UBUNTU = re.compile(r"ubuntu-[0-9.]+-live-server-amd64[A-Za-z0-9_.+-]*\.iso")
 ANAHTAR = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]{40,}={0,3})")
 SNAP, SNAP_OZEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,39}"), {"current", "pending", "vzdump"}   # Proxmox'un kendi kullandığı adlar
+# dosya yedeği (vzdump) ya da Proxmox Backup Server yedeği
+YEDEK = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}:backup/(?:vzdump-(qemu|lxc)-([1-9][0-9]{2,8})-[0-9]{4}_[0-9]{2}_[0-9]{2}-[0-9]{2}_[0-9]{2}_[0-9]{2}\.(?:vma|tar)(?:\.(?:zst|gz|lzo|bz2))?"
+                   r"|(vm|ct)/([1-9][0-9]{2,8})/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)")
 # lvm düzeni: (ad, bağlama noktası); EFI (1) ve /boot (2) sabittir. tek düzeni: EFI (512 MB) + kök.
 BOLUM = [("root", "/"), ("var", "/var"), ("log", "/var/log"), ("audit", "/var/log/audit"), ("vartmp", "/var/tmp"), ("home", "/home"), ("swap", "")]
 SABIT = 3
@@ -80,15 +84,19 @@ def anahtar_izi(satir):
         return ""
 
 
+def depolar():
+    """Etkin depolar: {ad: (içerik türleri, boş GB, toplam GB)}"""
+    return {str(s["storage"]): (str(s.get("content", "")).split(","), int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
+            for s in api("/nodes/%s/storage" % dugum()) if s.get("active") and DEPO.fullmatch(str(s.get("storage", "")))}
+
+
 def ortam():
     """Yeni VM için gereken her şey: depolar, ISO'lar, köprüler, sınırlar."""
-    d, o = dugum(), {"depo": {}, "iso": [], "ag": []}
-    for s in api("/nodes/%s/storage" % d):
-        ad, tur = str(s.get("storage", "")), str(s.get("content", "")).split(",")
-        if not s.get("active") or not DEPO.fullmatch(ad):
-            continue
-        if "images" in tur:
-            o["depo"][ad] = (int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
+    d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "iso": [], "ag": []}
+    for ad, (tur, bos, toplam) in depolar().items():
+        for icerik, yer in (("images", "depo"), ("rootdir", "ct"), ("backup", "yedek")):
+            if icerik in tur:
+                o[yer][ad] = (bos, toplam)
         if "iso" in tur:
             for i in api("/nodes/%s/storage/%s/content" % (d, ad), "--content", "iso"):
                 v = str(i.get("volid", ""))
@@ -374,6 +382,94 @@ def snapshot(i):
     print("%s: %s" % (kim, metin))
 
 
+def yedekler(depo):
+    """→ [{vol, kind, guest, time, size (MB), note, protected}], yeniden eskiye"""
+    r = []
+    for ad in depo:
+        for y in api("/nodes/%s/storage/%s/content" % (dugum(), ad), "--content", "backup"):
+            m = YEDEK.fullmatch(str(y.get("volid", "")))
+            if m:
+                r.append({"vol": m.group(0), "kind": "vm" if (m.group(1) or m.group(3)) in ("qemu", "vm") else "ct", "guest": m.group(2) or m.group(4), "time": tam(y.get("ctime")),
+                          "size": tam(y.get("size")) // 1024 ** 2, "note": temiz(str(y.get("notes") or "").split("\n")[0])[:100], "protected": bool(tam(y.get("protected")))})
+    return sorted(r, key=lambda y: -y["time"])
+
+
+def yedek_al(i):
+    tur, no, m = konuk(i)
+    depo, kim = str(i.get("depo", "")), "%s (%s)" % (m.get("name"), no)
+    if "backup" not in depolar().get(depo, ([],))[0]:
+        raise Hata("Depo etkin değil ya da yedek tutmuyor: %s" % temiz(depo))
+    if bizim(tur, m) and ayar_isosu(ayar(no), no):                                  # yedek, sonra silinecek ayar ISO'suna bağlı kalırdı
+        raise Hata("%s: önce kurulumu tamamlayın." % kim)
+    # --remove 0: deponun saklama kuralı eski yedekleri bu sırada silmesin
+    rc, out, err = kos("vzdump", no, "--storage", depo, "--mode", "snapshot", "--compress", "zstd", "--remove", "0", "--notes-template", "{{guestname}}", sure=UZUN)
+    if rc:
+        neden = re.search(r"ERROR: Backup (?:of VM \d+|job) failed - (.+)", err + "\n" + out)
+        raise Hata("%s: %s" % (kim, temiz(neden.group(1)) if neden else sebep(err)))
+    print("%s: yedek alındı (%s)." % (kim, depo))
+
+
+def yedek_bul(i):
+    vol = str(i.get("yedek", ""))
+    y = next((y for y in yedekler([ad for ad, (tur, _, _) in depolar().items() if "backup" in tur and vol.startswith(ad + ":")]) if y["vol"] == vol), None) if YEDEK.fullmatch(vol) else None
+    if not y:
+        raise Hata("Bu yedek bulunamadı. Listeyi yeniden okuyun.")
+    return y
+
+
+def geri_yukle(y, no, *a):
+    rc, _, err = kos(*(["qmrestore", y["vol"], no] if y["kind"] == "vm" else ["pct", "restore", no, y["vol"]]), *a, sure=UZUN)
+    if rc:
+        raise Hata("%s: %s" % (no, sebep(err)))
+
+
+def yedek_ac(i):
+    """Yedeği ayrı konuk olarak açar. Eski numarası boşsa o numarayla ve aynı ağ adresiyle, doluysa yeni numara ve yeni ağ adresiyle."""
+    y, depo = yedek_bul(i), str(i.get("depo", ""))
+    tur, no = y["kind"], y["guest"]
+    if {"vm": "images", "ct": "rootdir"}[tur] not in depolar().get(depo, ([],))[0]:
+        raise Hata("Depo etkin değil ya da %s diski tutmuyor: %s" % (tur.upper(), temiz(depo)))
+    dolu = kos("pvesh", "get", "/cluster/nextid", "--vmid", no)[0] != 0
+    if dolu:
+        no = str(api("/cluster/nextid"))
+    geri_yukle(y, no, "--storage", depo, *(["--unique", "1"] if dolu else []))
+    hepsi = konuklar()
+    ad = next((str(m.get("name") or "") for t, n, m in hepsi if (t, n) == (tur, no)), "")
+    if dolu and AD.fullmatch(ad) and any(m.get("name") == ad for _, n, m in hepsi if n != no):   # aynı adlı iki konuk karışmasın
+        ad = "%s-%s" % (ad[:30].rstrip("-"), no)
+        rc, _, err = kos(KOMUT[tur][1], "set", no, {"vm": "--name", "ct": "--hostname"}[tur], ad)
+        if rc:
+            raise Hata("%s numarasıyla geri yüklendi ama adı değiştirilemedi: %s" % (no, sebep(err)))
+    print("Yedek geri yüklendi: %s (%s). Kapalı durumda; başlatmak size kalmış." % (ad, no))
+
+
+def yedek_yaz(i):
+    """Yedeği, alındığı konuğun üstüne yazar."""
+    tur, no, m = konuk(i)
+    y, kim, a = yedek_bul(i), "%s (%s)" % (m.get("name"), no), ["--force", "1"]
+    if (y["kind"], y["guest"]) != (tur, no):
+        raise Hata("Bu yedek %s konuğunun değil; hiçbir şey yapılmadı." % no)
+    if m.get("status") != "stopped":
+        raise Hata("%s açık. Önce kapatın." % kim)
+    if tur == "ct":                                                                 # pct bütün diskleri siler ve depo verilmezse 'local' kullanır
+        c = api("/nodes/%s/lxc/%s/config" % (dugum(), no))
+        if any(re.fullmatch(r"mp[0-9]+", k) for k in c):
+            raise Hata("%s: container'ın ek diski ya da bağlı klasörü var; üstüne yazmak onu da silebilir. Yedeği ayrı bir container olarak geri yükleyin." % kim)
+        a += ["--storage", str(c.get("rootfs", "")).split(":")[0]]
+    geri_yukle(y, no, *a)
+    print("%s yedekteki hâline döndü. Kapalı durumda; başlatmak size kalmış." % kim)
+
+
+def yedek_sil(i):
+    y = yedek_bul(i)
+    if y["protected"]:
+        raise Hata("Bu yedek Proxmox'ta korumalı; silinmedi.")
+    rc, _, err = kos("pvesm", "free", y["vol"], sure=UZUN)
+    if rc:
+        raise Hata(sebep(err))
+    print("Yedek silindi: %s" % y["vol"])
+
+
 def ayar_sil(iso):
     yol = ayar_yolu(iso)
     if os.path.isfile(yol) and not os.path.islink(yol):
@@ -513,13 +609,16 @@ def oku():
                 g["hostKey"], g["checks"] = parmak_izi(no), kontrol(no, c["bilgi"])
         r.append(g)
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
-                      "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "guests": r}, ensure_ascii=False))
+                      "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"],
+                      **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
+                      "backups": yedekler(o["yedek"]), "guests": r}, ensure_ascii=False))
 
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "sil": lambda: sil(i),
-             **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")}}
+             **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
+             "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

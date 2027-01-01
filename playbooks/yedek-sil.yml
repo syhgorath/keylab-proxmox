@@ -1,0 +1,17 @@
+# Tek yedeği depodan siler; sonra yeniden okur.
+- name: Delete the backup
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete the backup
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: yedeksil
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.backup_delete"
