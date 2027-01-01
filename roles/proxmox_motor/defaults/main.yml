@@ -15,5 +15,7 @@ proxmox_size: ""
 proxmox_snapshot: ""
 # backup_restore, backup_overwrite, backup_delete: yedeğin Proxmox'taki adı ("local:backup/vzdump-…")
 proxmox_backup: ""
-# backup: yedeğin yazılacağı depo; backup_restore: disklerin açılacağı depo
+# backup: yedeğin yazılacağı depo; backup_restore: disklerin açılacağı depo; iso_download: ISO'nun ineceği depo
 proxmox_store: ""
+# iso_download: Ubuntu sürümü ("26.04")
+proxmox_iso: ""

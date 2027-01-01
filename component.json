@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "sshpocket_api": 1,
   "name": "Proxmox: sanal makineler ve container'lar",
-  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır, boyutunu değiştirir, snapshot'larını ve yedeklerini yönetir; otomatik kurulumla Ubuntu Server VM'i, şablondan Debian ya da Ubuntu container açar ve KeyLab'ın açtıklarını siler.",
+  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları, sunucunun genel durumunu ve son görevlerini okur; açıp kapatır, boyutunu değiştirir, snapshot'larını ve yedeklerini yönetir; otomatik kurulumla Ubuntu Server VM'i, şablondan Debian ya da Ubuntu container açar KeyLab'ın açtıklarını siler, Ubuntu Server ISO'su indirir.",
   "runner": "ansible",
   "requires": {
     "control": {
@@ -413,6 +413,34 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.backup_delete"
       }
+    },
+    "iso_download": {
+      "cmd": "ansible-playbook playbooks/iso-indir.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_iso",
+        "proxmox_store"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Ubuntu Server ISO'sunu (3-4 GB) releases.ubuntu.com'dan Proxmox sunucusuna indirir; özeti doğrulanmayan dosya kullanılmaz.",
+        "Bitene kadar KeyLab'ı ve bağlantıyı kapatmayın."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.iso_download"
+      }
     }
   },
   "vars": [
@@ -483,7 +511,14 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "backup (yedeğin yazılacağı depo) ve backup_restore (disklerin açılacağı depo) okur. KeyLab doldurur"
+      "description": "backup (yedeğin yazılacağı depo), backup_restore (disklerin açılacağı depo) ve iso_download (ISO'nun ineceği depo) okur. KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_iso",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "Yalnız iso_download okur: Ubuntu sürümü, örneğin 26.04. KeyLab doldurur"
     }
   ]
 }

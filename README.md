@@ -27,6 +27,7 @@
 | `backup_restore` | değiştirir | e/h | yedeği ayrı bir konuk olarak açar |
 | `backup_overwrite` | **geri alınamaz** | sunucu adı yazılır | yedeği alındığı konuğun üstüne yazar |
 | `backup_delete` | **geri alınamaz** | sunucu adı yazılır | tek yedeği siler |
+| `iso_download` | değiştirir | e/h | seçilen depoya en yeni Ubuntu Server ISO'sunu indirir |
 | `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM ya da container'ı diskleriyle siler |
 
 Kurallar, istek biçimleri ve çıktı: [docs/sema.md](docs/sema.md).
