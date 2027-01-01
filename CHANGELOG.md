@@ -17,5 +17,5 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **Snapshot (`snapshot`, `snapshot_rollback`, `snapshot_delete`):** VM ve container'da snapshot alma, geri dönme, silme. Çalışan konuk geri dönüşten sonra yeniden başlatılır. Geri dönme, sunucu adı yazılarak onaylanır.
 - **Yedek (`backup`, `backup_restore`, `backup_overwrite`, `backup_delete`):** VM ve container yedeği alma; yedeği ayrı bir konuk olarak açma ya da alındığı konuğun üstüne yazma; yedek silme. Üstüne yazma ve silme, sunucu adı yazılarak onaylanır.
 - **Yeni VM (`vm_create`, `vm_finish`):** Ubuntu Server'ı otomatik kurar. Diskte ayrı bölümler ya da küçük diskler için tek bölüm seçilir; en küçük disk sınırı yoktur.
-- **Yeni container (`ct_create`):** Debian ya da Ubuntu şablonundan container açar; şablon yoksa indirir. Sudo yetkili kullanıcıyı ve yalnız anahtarla SSH'ı kurar.
+- **Yeni container (`ct_create`):** Debian ya da Ubuntu şablonundan container açar; şablon yoksa indirir. Sudo yetkili kullanıcıyı ve yalnız anahtarla SSH'ı kurar. Adresi DHCP'den alır ya da sabit IP verilir; kullanılan adres reddedilir.
 - **Silme (`delete`):** yalnız KeyLab'ın açtığı, kapalı VM ya da container'ı diskleriyle birlikte siler; sunucu adı yazılarak onaylanır.

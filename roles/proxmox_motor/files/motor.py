@@ -1,7 +1,9 @@
 # Proxmox motoru: konukları (VM, CT) okur, güç durumunu ve boyutunu değiştirir, Ubuntu VM'i ve container açar, kurulumu tamamlar, KeyLab'ın açtığını siler, snapshot ve yedek alır, geri yükler, Ubuntu ISO'su indirir.
 # Şema ve kurallar: docs/sema.md. Betik ve isteği (ISTEK, JSON metni) stdin'den gelir: parola ne komut satırında ne günlükte görünür.
 import base64
+import glob
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -179,7 +181,9 @@ def ortam():
                 v = str(i.get("volid", ""))
                 if ISO.fullmatch(v) and UBUNTU.fullmatch(v.split("/", 1)[1]):
                     o["iso"].append(v)
-    o["ag"] = sorted(str(n.get("iface", "")) for n in api("/nodes/%s/network" % d, "--type", "any_bridge") if KOPRU.fullmatch(str(n.get("iface", ""))))
+    kopruler = {str(n.get("iface", "")): {"cidr": temiz(n.get("cidr") or ""), "gateway": temiz(n.get("gateway") or "")} for n in api("/nodes/%s/network" % d, "--type", "any_bridge")}
+    o["kopru"] = {ad: kopruler[ad] for ad in sorted(kopruler) if KOPRU.fullmatch(ad)}
+    o["ag"] = list(o["kopru"])
     o["bellek"], o["cekirdek"] = donanim()
     o["kvm"] = os.path.exists(KOK + "/dev/kvm")
     o["kume"] = os.path.exists(KOK + "/etc/pve/corosync.conf")
@@ -290,13 +294,42 @@ def sablonlar(depo):
     return r
 
 
+def adres_denetle(ip, gw):
+    """Sabit IPv4 (önekli) ve ağ geçidi: aynı ağda, kullanılabilir ve boşta olmalı."""
+    try:
+        if not re.fullmatch(r"[0-9.]{7,15}/[0-9]{1,2}", ip):
+            raise ValueError
+        a, g = ipaddress.IPv4Interface(ip), ipaddress.IPv4Address(gw)
+    except ValueError:
+        raise Hata("Sabit IP 192.168.1.50/24, ağ geçidi 192.168.1.1 biçiminde olmalı.")
+    ag = a.network
+    if not 8 <= ag.prefixlen <= 30 or a.ip in (ag.network_address, ag.broadcast_address) or a.ip.is_loopback or a.ip.is_multicast or a.ip.is_link_local:
+        raise Hata("%s bir cihaza verilebilecek bir adres değil." % ip)
+    if g not in ag or g in (a.ip, ag.network_address, ag.broadcast_address):
+        raise Hata("Ağ geçidi %s, %s ağında kullanılabilir başka bir adres olmalı." % (gw, ag))
+    desen = re.compile(r"\bip=%s(?:/|,|$)" % re.escape(str(a.ip)), re.M)               # kapalı konuklar ping'e yanıt vermez
+    for yol in sorted(glob.glob(KOK + "/etc/pve/lxc/*.conf") + glob.glob(KOK + "/etc/pve/qemu-server/*.conf")):
+        if desen.search(re.split(r"^\[", oku_dosya(yol[len(KOK):]), maxsplit=1, flags=re.M)[0]):
+            raise Hata("%s adresi %s numaralı konuğa verilmiş." % (a.ip, os.path.basename(yol)[:-5]))
+    try:
+        dolu = kos("ping", "-n", "-c", "2", "-W", "1", str(a.ip), sure=15)[0] == 0
+    except Hata:
+        dolu = print("UYARI: ping çalışmadı; adresin boş olduğu denetlenemedi.")
+    if dolu:
+        raise Hata("%s adresini ağda başka bir cihaz kullanıyor." % a.ip)
+
+
 def ct_denetle(i):
-    v = istek_ayir(str(i.get("istek", "")), ["no", "ad", "kullanici", "cekirdek", "bellek", "disk", "depo", "sablon", "ag"], ["no", "cekirdek", "bellek", "disk"])
+    metin = str(i.get("istek", ""))
+    sabit = ["ip", "gw"] if re.search(r"(?:^|\s)(?:ip|gw)=", metin) else []
+    v = istek_ayir(metin, ["no", "ad", "kullanici", "cekirdek", "bellek", "disk", "depo", "sablon", "ag"] + sabit, ["no", "cekirdek", "bellek", "disk"])
     anahtar_denetle(i)
     if v["bellek"] < 64:
         raise Hata("Bellek en az 64 MB olmalı.")
     o = ortam()
     yer_denetle(v, o, "ct", v["bellek"])
+    if sabit:
+        adres_denetle(v["ip"], v["gw"])
     hepsi = sablonlar(o["sablon"])
     if v["sablon"] not in hepsi:
         raise Hata("Container şablonu bulunamadı: %s" % temiz(v["sablon"])[:80])
@@ -309,7 +342,7 @@ def ct_denetle(i):
 
 
 def ct_ozet(v):
-    print("Container %d (%s): %d çekirdek, %d MB bellek, %d GB disk (%s), ağ %s" % (v["no"], v["ad"], v["cekirdek"], v["bellek"], v["disk"], v["depo"], v["ag"]))
+    print("Container %d (%s): %d çekirdek, %d MB bellek, %d GB disk (%s), ağ %s, adres %s" % (v["no"], v["ad"], v["cekirdek"], v["bellek"], v["disk"], v["depo"], v["ag"], v.get("ip", "DHCP")))
     print("Şablon: %s%s, kullanıcı %s, SSH yalnız anahtarla" % (v["sablon"], "" if v["birim"] else " (önce indirilecek)", v["kullanici"]))
 
 
@@ -355,7 +388,7 @@ def ct_kur(i):
     aciklama = "keylab kullanici=%s anahtar=%s" % (v["kullanici"], anahtar_izi(i["anahtar"]))
     rc, _, err = kos("pct", "create", no, v["birim"], "--hostname", v["ad"], "--tags", ETIKET["ct"], "--description", aciklama, "--unprivileged", "1", "--features", "nesting=1",
                      "--cores", str(v["cekirdek"]), "--memory", str(v["bellek"]), "--swap", "512", "--rootfs", "%s:%d" % (v["depo"], v["disk"]),
-                     "--net0", "name=eth0,bridge=%s,ip=dhcp" % v["ag"], sure=1800)
+                     "--net0", "name=eth0,bridge=%s,ip=%s" % (v["ag"], "%s,gw=%s" % (v["ip"], v["gw"]) if "ip" in v else "dhcp"), sure=1800)
     if rc:
         raise Hata("Container açılamadı: %s" % sebep(err))
     yarim = " Container %s yarım kaldı; kartından silip yeniden deneyin." % no
@@ -952,7 +985,7 @@ def oku():
                 g["hostKey"], g["checks"], g["unused"] = parmak_izi(tur, no), kontrol(tur, no, c["bilgi"], disk), kullanilmayan(disk)
         r.append(g)
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
-                      "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
+                      "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "networks": [{"name": ad, **k} for ad, k in o["kopru"].items()], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
                       "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "guests": r}, ensure_ascii=False))
 

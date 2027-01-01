@@ -18,7 +18,7 @@ import lib  # noqa: E402
 from lib import check_eq as check  # noqa: E402
 
 SCRIPT = (ROOT / "roles/proxmox_motor/files/motor.py").read_text(encoding="utf-8")
-KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | playbook; verilmezse hepsi
+KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | degistirme | playbook; verilmezse hepsi
 PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " + "A" * 68
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, shlex, shutil, sys
@@ -31,6 +31,7 @@ def bit(x=None, rc=0):
     sys.exit(rc)
 def ol(m): sys.stderr.write("uzun satir\n" + m + "\n"); bit(rc=2)
 if me in s["bozuk"] or " ".join([me] + a[:1]) in s["bozuk"]: ol("bozuldu")
+if me == "ping": bit(rc=0 if a[-1] in s.get("dolu", []) else 1)
 if me == "openssl":
     open(b + "/openssl", "w").write(sys.stdin.read()); bit("$6$tuz$ozetozet")
 if me == "genisoimage":
@@ -54,7 +55,7 @@ if me == "pvesh":
     if p.endswith("/aplinfo"): ol("liste yok") if s["liste"] is None else bit([{"template": i} for i in s["liste"]])
     if p.endswith("/interfaces"): bit([{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "inet"}]}, {"name": "eth0", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "inet6"}, {"ip-address": "192.0.2.8", "ip-address-type": "inet"}]}])
     if p.endswith("/content"): bit([{"volid": i} for i in s["iso"] if i.startswith(p.split("/")[4] + ":")])
-    if p.endswith("/network"): bit([{"iface": i} for i in s["ag"]])
+    if p.endswith("/network"): bit([{"iface": i, **({"cidr": "192.0.2.5/24", "gateway": "192.0.2.1"} if i == "vmbr0" else {})} for i in s["ag"]])
     if p.endswith(("/qemu", "/lxc")):
         k = V if p.endswith("/qemu") else C
         bit([{"vmid": int(n) if k is V else n, "name": v.get("name", ""), "tags": v.get("tags", ""), "status": v["status"], "cpus": 2, "maxmem": 4 * 1024 ** 3, "mem": 1024 ** 3, "maxdisk": 80 * 1024 ** 3, "uptime": 90,
@@ -125,7 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
     for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
-    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "genisoimage", "openssl"):
+    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
@@ -461,13 +462,33 @@ with tempfile.TemporaryDirectory() as tmp:
             setup()
             rc, out, err = run("ctkur", **{"istek": CT, **kw})
             check(f"container reddi: {ad}", (1, True, []), (rc, aranan in err, degistirdi()) if aranan in err else (rc, err))
+        SABIT = CT + " ip=192.0.2.50/24 gw=192.0.2.1"
+        setup(ag=["vmbr0", "vmbr1"])
+        check("köprülerin ağı okunur", [{"name": "vmbr0", "cidr": "192.0.2.5/24", "gateway": "192.0.2.1"}, {"name": "vmbr1", "cidr": "", "gateway": ""}], json.loads(run("oku")[1])["networks"])
+        setup()
+        rc, out, err = run("ctkur", istek=SABIT)
+        check("sabit IP'li container", (0, "name=eth0,bridge=vmbr0,ip=192.0.2.50/24,gw=192.0.2.1", True), (rc, state()["ct"]["105"]["net0"], "ping -n -c 2 -W 1 192.0.2.50" in calls()) if rc == 0 else (rc, err))
+        (b / "etc/pve/lxc/150.conf").write_text("net0: name=eth0,bridge=vmbr0,gw=192.0.2.1,ip=192.0.2.60/24,type=veth\n\n[eski]\nnet0: name=eth0,ip=192.0.2.61/24\n")
+        for ip, gw, aranan in (("192.0.2.50", "192.0.2.1", "biçiminde"), ("192.0.2.256/24", "192.0.2.1", "biçiminde"), ("dhcp", "192.0.2.1", "biçiminde"), ("192.0.2.50/24,hwaddr=x", "192.0.2.1", "biçiminde"), ("192.0.2.50/24", "x", "biçiminde"), ("::1/64", "192.0.2.1", "biçiminde"), ("192.0.2.0/24", "192.0.2.1", "verilebilecek"),
+                               ("192.0.2.255/24", "192.0.2.1", "verilebilecek"), ("192.0.2.50/32", "192.0.2.1", "verilebilecek"), ("127.0.0.5/8", "127.0.0.1", "verilebilecek"), ("192.0.2.50/24", "198.51.100.1", "Ağ geçidi"), ("192.0.2.50/24", "192.0.2.50", "Ağ geçidi"), ("192.0.2.60/24", "192.0.2.1", "150 numaralı"), ("192.0.2.70/24", "192.0.2.1", "başka bir cihaz")):
+            setup(dolu=["192.0.2.70"])
+            rc, out, err = run("ctkur", istek=f"{CT} ip={ip} gw={gw}")
+            check(f"sabit IP reddi: {ip} {gw}", (1, True, []), (rc, aranan in err and "Traceback" not in err, degistirdi()) if aranan in err else (rc, err))
+        setup()
+        (b / "bin/ping").rename(b / "bin/ping.yok")
+        check("ping yoksa uyarır, durmaz", (0, True), (lambda x: (x[0], "denetlenemedi" in x[1]))(run("ctdenetle", istek=SABIT)) if not any(os.path.exists(f"{d}/ping") for d in ("/usr/bin", "/bin")) else (0, True))
+        (b / "bin/ping.yok").rename(b / "bin/ping")
+        setup()
+        check("yalnız snapshot'ta geçen ve benzer adres engel değildir", [0, 0], [run("ctdenetle", istek=f"{CT} ip={x}/24 gw=192.0.2.1")[0] for x in ("192.0.2.61", "192.0.2.6")])
+        check("geçitsiz sabit IP", (1, True), (lambda x: (x[0], "eksik alan" in x[2]))(run("ctdenetle", istek=CT + " ip=192.0.2.50/24")))
+        (b / "etc/pve/lxc/150.conf").unlink()
         setup(depo=[{"storage": "local-lvm", "active": 1, "content": "images,rootdir", "avail": 200 * GIB, "total": 300 * GIB}], sablon=[])
         check("şablon indirecek depo yoksa söylenir", (1, True, []), (lambda x: (x[0], "Container template" in x[2], degistirdi()))(run("ctkur", istek=CT)))
         setup()
         (b / "dev/kvm").unlink()
         check("container KVM istemez", 0, run("ctdenetle", istek=CT)[0])
 
-    if KISIM in ("", "motor"):
+    if KISIM in ("", "degistirme"):
         print("-- boyut")
 
         def boy(metin, k="vm 101 eski", acik=True, **x):
