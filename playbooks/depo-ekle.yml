@@ -1,0 +1,17 @@
+# NFS deposu ekler; sonra yeniden okur.
+- name: Add the NFS storage
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Add the NFS storage
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: depoekle
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.storage_add"

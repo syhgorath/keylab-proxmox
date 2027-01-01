@@ -888,6 +888,71 @@ def disk_ekle(i):
     print("%s: %s GB disk eklendi (%s).%s" % (kim, boy.group(1), ad, " %s klasöründe." % yol if yol else " VM'in içinde boş bir disk olarak görünür; biçimlendirip bağlamak size kalmış."))
 
 
+def disk_sil(i):
+    """`disk=scsi1 gb=500`: kapalı konuğun ek diskini içindekilerle siler. Boyut, liste okunduktan sonra yerine başka disk gelmediğini gösterir."""
+    tur, no, m = konuk(i)
+    c, v, kim, komut = api_ayar(tur, no), secenek(i, "disk", "gb"), "%s (%s)" % (m.get("name"), no), KOMUT[tur][1]
+    hazir_mi(tur, no, m, c)
+    ad = v.get("disk", "")
+    try:
+        ana = ana_disk(tur, c)[0]
+    except Hata:
+        raise Hata("%s: açılış diski anlaşılamadı; hiçbir şey silinmedi." % kim)
+    d = next((d for d in ek_diskler(tur, c) if d["name"] == ad), None)
+    if ad == ana or not d or str(d["size"]) != v.get("gb"):
+        raise Hata("%s: bu disk bulunamadı ya da değişmiş. Listeyi yeniden okuyun." % kim)
+    if m.get("status") != "stopped":
+        raise Hata("%s açık. Önce kapatın." % kim)
+    birim = str(c[ad]).split(",")[0]
+    if not re.search(r"[:/](?:vm|subvol)-%s-" % no, birim):
+        raise Hata("%s: %s bu konuğun kendi diski değil, silinmedi." % (kim, ad))
+    parcalar = re.split(r"^\[", ayar_dosyasi(tur, no), flags=re.M)[1:]
+    gecen = next((x.split("]")[0] for x in parcalar if re.search(r"[:\s]%s(?:,|\s|$)" % re.escape(birim), x)), "")
+    if gecen:
+        raise Hata("%s: %s snapshot'ı bu diski kullanıyor; önce onu silin." % (kim, temiz(gecen)[:40]))
+    if tur == "vm":
+        rc, _, err = kos("qm", "unlink", no, "--idlist", ad, "--force", "1", sure=3600)
+    else:                                                                           # pct önce ayırır, disk unusedN olur
+        rc, _, err = kos("pct", "set", no, "--delete", ad, sure=300)
+        bos = next((k for k, d in api_ayar(tur, no).items() if re.fullmatch(r"unused[0-9]+", k) and str(d).split(",")[0] == birim), "") if not rc else ""
+        if bos:
+            rc, _, err = kos("pct", "set", no, "--delete", bos, sure=3600)
+    kalan = next((k for k, d in api_ayar(tur, no).items() if str(d).split(",")[0] == birim), "")
+    if rc or kalan:
+        raise Hata("%s: disk silinemedi%s: %s" % (kim, " (%s olarak duruyor)" % kalan if kalan else "", sebep(err)))
+    print("%s: %s silindi (%s GB)." % (kim, ad, d["size"]))
+
+
+def depo_ekle(i):
+    """`ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`: NFS deposu. Bağlanamazsa Proxmox eklemeyi geri alır."""
+    v = secenek(i, "ad", "sunucu", "yol", "icerik")
+    ad, icerik = v.get("ad", ""), v.get("icerik", "").split(",")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,38}[A-Za-z0-9]", ad):
+        raise Hata("Depo adı harfle başlamalı; 2-40 karakter, harf, rakam, nokta, - ve _.")
+    if any(str(s.get("storage")) == ad for s in api("/nodes/%s/storage" % dugum())):
+        raise Hata("%s adında bir depo zaten var." % ad)
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", v.get("sunucu", "")):
+        raise Hata("NFS sunucusu 192.168.1.5 ya da nas.ev gibi olmalı.")
+    if not re.fullmatch(r"(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,80}){1,10}", v.get("yol", "")):
+        raise Hata("Paylaşılan klasör /volume1/yedek gibi olmalı.")
+    if len(set(icerik)) != len(icerik) or not set(icerik) <= {"backup", "iso", "vztmpl", "images", "rootdir"}:
+        raise Hata("Deponun neyi tutacağını seçin.")
+    rc, _, err = kos("pvesm", "add", "nfs", ad, "--server", v["sunucu"], "--export", v["yol"], "--content", ",".join(icerik), sure=180)
+    if rc:
+        raise Hata("%s eklenemedi: %s" % (ad, sebep(err)))
+    if ad not in depolar():
+        raise Hata("%s eklendi ama etkin değil. NFS sunucusunu ve paylaşım iznini denetleyin." % ad)
+    print("NFS deposu eklendi: %s (%s:%s)." % (ad, v["sunucu"], v["yol"]))
+
+
+def guncellemeler():
+    """Proxmox'un bildiği bekleyen paketler; liste alınamazsa None. Listeyi Proxmox günde bir yeniler."""
+    try:
+        return [{"name": temiz(x.get("Package", "")), "from": temiz(x.get("OldVersion") or ""), "to": temiz(x.get("Version") or "")} for x in api("/nodes/%s/apt/update" % dugum())][:300]
+    except (Hata, AttributeError, TypeError):
+        return None
+
+
 # kopyanın içinde koşar: aynı makine kimliğiyle DHCP aynı adresi verebilir, aynı SSH anahtarı iki sunucuyu ayırt edilemez yapar
 KIMLIK = r"""set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -1328,7 +1393,7 @@ def oku():
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "networks": [{"name": ad, **k} for ad, k in o["kopru"].items()], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
-                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "guests": r}, ensure_ascii=False))
+                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "guests": r}, ensure_ascii=False))
 
 
 def main():
@@ -1336,7 +1401,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

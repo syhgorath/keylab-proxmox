@@ -40,6 +40,9 @@ if me == "pvesm" and a[0] == "free" and ":iso/" in a[1]:
     if s.get("silinmez"): bit(rc=s["silinmez"] - 1)
     s["iso"].remove(a[1]); bit()
 if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
+if me == "pvesm" and a[0] == "add":
+    if s.get("nfsyok"): ol("create storage failed: mount error")
+    s["depo"].append({"storage": a[2], "active": 0 if s.get("nfspasif") else 1, "content": a[-1]}); bit()
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
 if me == "pvesh" and a[:2] == ["create", "/cluster/backup"]:
     s["zaman"].append({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); bit()
@@ -53,6 +56,7 @@ if me == "pvesh" and a[0] == "create":
 if me == "pvesh":
     p = a[1]
     if p == "/nodes": ol("yok") if s.get("durumsuz") else bit([{"node": "baska", "cpu": 1}, {"node": "pve", "cpu": 0.126, "mem": 2 * 1024 ** 3, "maxmem": 16 * 1024 ** 3, "disk": 9 * 1024 ** 3, "maxdisk": 90 * 1024 ** 3, "uptime": 777}])
+    if p.endswith("/apt/update"): ol("yok") if s.get("durumsuz") else bit([{"Package": "pve-manager", "OldVersion": "9.1.1", "Version": "9.1.2"}, {"Package": "yeni", "Version": "1"}])
     if p == "/cluster/backup": bit(s["zaman"])
     if p.endswith("/rrddata"): ol("yok") if s.get("durumsuz") else bit(s.get("rrd", []))
     if "/tasks/" in p: bit([{"n": n, "t": "satir %d" % n} for n in range(1, 21)])
@@ -92,6 +96,13 @@ if me == "pct" and a[0] == "exec":
     k = os.path.basename(a[3])
     if k == "bash": open(b + "/betik", "w").write(sys.stdin.read()); bit()
     bit(s["icerde"].get(k) or "", 0 if s["icerde"].get(k) is not None else 1)
+if me == "qm" and a[0] == "unlink":
+    if s.get("silinmez"): bit()
+    del V[a[1]][a[3]]; bit()
+if me == "pct" and a[0] == "set" and a[2] == "--delete":
+    x = C[a[1]].pop(a[3])
+    if a[3].startswith("mp"): C[a[1]]["unused0"] = x.split(",")[0]
+    bit()
 if me == "pct" and a[0] == "set" and a[2] == "--description": C[a[1]]["description"] = a[3]; bit()
 if me == "pct" and a[0] == "set":
     C[a[1]].update({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); C[a[1]]["name"] = C[a[1]].get("hostname", C[a[1]]["name"]); bit()
@@ -179,7 +190,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesh create|pvesm free|pvesh delete|(qm|pct) (clone|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesh create|pvesm free|pvesh delete|pvesm add|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -677,6 +688,49 @@ with tempfile.TemporaryDirectory() as tmp:
         degis(ct={"102": {**state()["ct"]["102"], "status": "running"}}, icerde={"ls": "dosya\n"})
         red("içi dolu klasör", "diskekle", "boş değil", boyut="disk=20", depo="local-lvm", ayar="yol=/mnt/veri", **ISTEK_CT)
 
+        print("-- ek disk silme")
+        DV, DC = {"ayar": "disk=scsi1 gb=500", **ISTEK_VM}, {"ayar": "disk=mp0 gb=20", **ISTEK_CT}
+
+        def diskli_konuk(vm=None, ct=None, **kw):
+            setup(**kw)
+            s = state()
+            s["vm"]["101"].update({"status": "stopped", "boot": "order=scsi0", "scsi0": "local-lvm:vm-101-disk-0,size=80G", "scsi1": "local-lvm:vm-101-disk-1,size=500G", **(vm or {})})
+            s["ct"]["102"].update({"rootfs": "local-lvm:vm-102-disk-0,size=8G", "mp0": "local-lvm:vm-102-disk-1,mp=/mnt/veri,size=20G", **(ct or {})})
+            degis(**s)
+        diskli_konuk()
+        check("VM'in ek diski silinir, açılış diski durur", (0, ["qm unlink 101 --idlist scsi1 --force 1"], True, False), (lambda x: (x[0], x[2], "scsi0" in state()["vm"]["101"], "scsi1" in state()["vm"]["101"]))(dene("disksil", **DV)))
+        diskli_konuk()
+        check("container'da önce ayrılır, sonra silinir", (0, ["pct set 102 --delete mp0", "pct set 102 --delete unused0"], False), (lambda x: (x[0], x[2], "unused0" in state()["ct"]["102"]))(dene("disksil", **DC)))
+        for ad, kur, kw, aranan in (("açılış diski", {}, {**DV, "ayar": "disk=scsi0 gb=80"}, "bulunamadı"), ("rootfs", {}, {**DC, "ayar": "disk=rootfs gb=8"}, "bulunamadı"), ("boyutu değişmiş", {}, {**DV, "ayar": "disk=scsi1 gb=20"}, "değişmiş"), ("boyutsuz", {}, {**DV, "ayar": "disk=scsi1"}, "değişmiş"),
+                                    ("olmayan", {}, {**DV, "ayar": "disk=scsi9 gb=1"}, "bulunamadı"), ("iki disk", {}, {**DV, "ayar": "disk=scsi1,scsi0 gb=500"}, "bulunamadı"), ("açık", {"vm": {"status": "running"}}, DV, "Önce kapatın"), ("başkasının diski", {"vm": {"scsi1": "local-lvm:vm-1010-disk-1,size=500G"}}, DV, "kendi diski değil"),
+                                    ("bağlı klasör", {"ct": {"mp0": "/srv/x,mp=/mnt/veri,size=20G"}}, DC, "kendi diski değil"), ("açılışı belirsiz", {"vm": {"boot": "order=net0"}}, DV, "açılış diski")):
+            diskli_konuk(**kur)
+            red("disk silme: " + ad, "disksil", aranan, **kw)
+        Q101.write_text("scsi1: local-lvm:vm-101-disk-1,size=500G\n\n[ilk]\nscsi1: local-lvm:vm-101-disk-1,size=500G\n")
+        diskli_konuk()
+        red("snapshot'ta geçen disk", "disksil", "ilk snapshot'ı", **DV)
+        Q101.write_text("x: 1\n\n[ilk]\nscsi1: local-lvm:vm-101-disk-10,size=5G\n")
+        diskli_konuk()
+        check("benzer adlı disk engel değildir", 0, dene("disksil", **DV)[0])
+        diskli_konuk(silinmez=1)
+        check("Proxmox silmezse hata", (1, True), (lambda x: (x[0], "scsi1 olarak duruyor" in x[1]))(dene("disksil", **DV)))
+
+        print("-- NFS deposu, güncellemeler")
+        N = "ad=nas sunucu=192.0.2.9 yol=/volume1/yedek icerik=backup,iso"
+        setup()
+        check("NFS eklenir", (0, ["pvesm add nfs nas --server 192.0.2.9 --export /volume1/yedek --content backup,iso"]), (lambda x: (x[0], x[2]) if x[0] == 0 else x)(dene("depoekle", ayar=N)))
+        for eski, yeni in (("ad=nas", "ad=local"), ("ad=nas", "ad=-x"), ("ad=nas", "ad=n"), ("192.0.2.9", "--x"), ("192.0.2.9", "a;b"), ("/volume1/yedek", "yedek"), ("/volume1/yedek", "/a/../b"), ("/volume1/yedek", "/"), ("backup,iso", "snippets"), ("backup,iso", "iso,iso"), (" icerik=backup,iso", ""), (" yol=/volume1/yedek", ""), ("iso", "iso options=x")):
+            setup()
+            red(f"NFS {eski} → {yeni}", "depoekle", "", ayar=N.replace(eski, yeni))
+        for k, aranan in (("nfsyok", "mount error"), ("nfspasif", "etkin değil")):
+            setup(**{k: True})
+            check("NFS " + k, (1, True), (lambda x: (x[0], aranan in x[1]))(dene("depoekle", ayar=N)))
+        setup()
+        check("güncellemeler", [{"name": "pve-manager", "from": "9.1.1", "to": "9.1.2"}, {"name": "yeni", "from": "", "to": "1"}], json.loads(run("oku")[1])["updates"])
+        setup(durumsuz=True)
+        check("güncelleme listesi alınamazsa null", None, json.loads(run("oku")[1])["updates"])
+        Q101.write_text(eski101)
+
         print("-- kopya")
         yaz()
         red("açık konuk", "kopyala", "Önce kapatın", ayar="ad=web2", depo="local-lvm", **ISTEK_VM)
@@ -770,7 +824,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
-                               ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
+                               ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
                                ("iso-indir.yml", {"proxmox_iso": "26.04", "proxmox_store": "local"}, "proxmox.iso_download konuk=4"),

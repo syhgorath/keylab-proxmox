@@ -608,6 +608,61 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.backup_schedule_delete"
       }
+    },
+    "disk_delete": {
+      "cmd": "ansible-playbook playbooks/disk-sil.yml",
+      "effects": [
+        "changes-config",
+        "destructive"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "warnings": [
+        "Seçilen ek diski içindeki bütün verilerle siler. GERİ ALINAMAZ.",
+        "Yalnız kapalı konuğun ek diski silinir; açılış diskine ve snapshot'ta geçen diske dokunulmaz."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.disk_delete"
+      }
+    },
+    "storage_add": {
+      "cmd": "ansible-playbook playbooks/depo-ekle.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Ağdaki bir NFS paylaşımını Proxmox'a depo olarak ekler; paylaşımdaki dosyalara dokunmaz.",
+        "Bağlanamazsa depo eklenmez."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.storage_add"
+      }
     }
   },
   "vars": [
@@ -692,7 +747,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add container'da okur: `yol=/mnt/veri`. clone okur: `ad=web2`. KeyLab doldurur"
+      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add container'da okur: `yol=/mnt/veri`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`. KeyLab doldurur"
     },
     {
       "name": "proxmox_schedule",

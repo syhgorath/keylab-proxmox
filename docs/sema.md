@@ -18,6 +18,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `series` | sunucunun son 24 saati: `cpu[]`, `memory[]`, 30 dakikalık 48 yüzde; ölçüm yoksa -1. Çalışan konuklarda da (en çok 40) aynı alan vardır |
 | `cds[]` | VM'e takılabilen bütün ISO'lar |
 | `schedules[]` | zamanlanmış yedekler: `id`, `on`, `when`, `store`, `guests[]`, `all`, `keep` (son kaç yedek; 0: belirtilmemiş), `next` (Unix sn) |
+| `updates[]` | bekleyen paketler: `name`, `from`, `to`; en çok 300, alınamazsa `null`. Listeyi Proxmox kendisi yeniler, KeyLab kurmaz |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
 | `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi) |
@@ -81,6 +82,8 @@ Boşlukla ayrılmış çiftler; yazılmayan değişmez. Kurulumu bitmemiş KeyLa
 - `settings`: `acilis=1|0`; container'da `ip=dhcp` ya da `ip=192.168.1.50/24 gw=192.168.1.1` (`net0`, çalışırken de değişir, doluluk denetimi yeni container'daki gibidir); VM'de `iso=yok` ya da `cds[]`'ten bir ISO.
 - `disk_add`: boyut `proxmox_size`'da (`disk=20`), depo `proxmox_store`'da. Container'da `yol=/mnt/veri` gerekir; klasör boş ya da yok olmalı. VM'de disk boş ve biçimlendirilmemiş gelir.
 - `clone`: `ad=web2`, depo `proxmox_store`'da. Konuk kapalı olmalı. Tam kopyadır. KeyLab'ın kurduğu konuğun kopyası ağ bağlantısı kesik olarak bir kez açılır, içinde `/etc/machine-id`, SSH sunucu anahtarı ve ad yenilenir, kapatılır. Yenilenemezse kopya durur ve uyarı yazılır. KeyLab'ın kurmadığı konuğun içine dokunulmaz.
+- `disk_delete`: `disk=scsi1 gb=500` (`disks[]`'ten). Konuk kapalı olmalı; boyut tutmazsa, disk snapshot'ta geçiyorsa ya da konuğun kendi diski değilse silinmez. Açılış diski silinemez. Geri alınamaz.
+- `storage_add`: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` (`backup`, `iso`, `vztmpl`, `images`, `rootdir`). Yalnız NFS; bağlanamazsa Proxmox eklemeyi geri alır.
 
 ## Zamanlanmış yedek: `proxmox_schedule`
 
