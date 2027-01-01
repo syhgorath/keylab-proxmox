@@ -46,6 +46,10 @@ class Hata(Exception):
     pass
 
 
+class Yarim(Hata):
+    """İş kısmen yapıldı: yapılan duruyor, kalanını kullanıcı bilmeli."""
+
+
 def kos(*a, stdin=None, sure=60):
     try:
         p = subprocess.run(list(a), input=stdin, capture_output=True, text=True, errors="replace", timeout=sure)
@@ -667,6 +671,23 @@ def ana_disk(tur, c):
     return ad, int(m.group(1)) * {"M": 1, "G": 1024, "T": 1024 ** 2}[m.group(2)]
 
 
+# VM'in içinde koşan betik ve argümanları yalnız ASCII olmalı: qm, mesajı harf sayısı kadar bayt yazıp keser; VM devamını bekler, istek zaman aşımına düşer.
+VM_NEDEN = {"disk-yok": "disk bulunamadı", "fs-buyumedi": "dosya sistemi büyütülemedi", "disk-gorunmedi": "yeni disk VM'de görünmedi", "disk-dolu": "yeni disk boş değil, biçimlendirilmedi"}
+
+
+def vm_betik(no, sure, betik, *a):
+    """Betiği VM'in içinde koşar. → hata nedeni; başarılıysa boş"""
+    rc, out, err = kos("qm", "guest", "exec", no, "--timeout", str(sure), "--", "/bin/sh", "-c", betik, "sh", *a, sure=sure + 30)
+    try:
+        j = json.loads(out) if not rc else {"err-data": err}
+    except ValueError:
+        j = {"err-data": out}
+    if j.get("exitcode") == 0:
+        return ""
+    neden = temiz(sebep(str(j.get("err-data") or "")))
+    return VM_NEDEN.get(neden, neden)
+
+
 # VM'in içinde koşar: sh -c BUYUT sh lvm <vg> <lv> | tek <bağlama noktası>. Büyüyen bölüm iki düzende de diskin sonuncusudur.
 # growpart LVM'de boş alanı kendisi de ekleyebilir: önceki boş alan bu yüzden ondan önce ölçülür. Kurulumda ayrılan boş pay korunur, tam GB eklenir.
 BUYUT = r"""set -eu
@@ -675,12 +696,12 @@ say() { vgs --noheadings --nosuffix --units b -o "$1" "$2" | tr -d ' '; }
 once=0
 if [ "$1" = lvm ]; then parca=$(pvs --noheadings -o pv_name -S "vg_name=$2" | tr -d ' '); once=$(say vg_free_count "$2"); else parca=$(findmnt -no SOURCE "$2"); fi
 ad=$(basename "$(readlink -f "$parca")"); disk=$(basename "$(readlink -f "/sys/class/block/$ad/..")"); no=$(cat "/sys/class/block/$ad/partition")
-[ -b "/dev/$disk" ] || { echo "disk bulunamadı" >&2; exit 1; }
+[ -b "/dev/$disk" ] || { echo disk-yok >&2; exit 1; }
 [ ! -e "/sys/class/block/$disk/device/rescan" ] || echo 1 > "/sys/class/block/$disk/device/rescan"
 rc=0; c=$(growpart "/dev/$disk" "$no" 2>&1) || rc=$?
 [ "$rc" -le 1 ] || { echo "$c" >&2; exit 1; }
 udevadm settle -t 10 || true
-if [ "$1" = tek ]; then resize2fs "$parca" >/dev/null 2>&1 || { echo "dosya sistemi büyütülemedi" >&2; exit 1; }; exit 0; fi
+if [ "$1" = tek ]; then resize2fs "$parca" >/dev/null 2>&1 || { echo fs-buyumedi >&2; exit 1; }; exit 0; fi
 pvresize -q "$parca" >/dev/null; sonra=$(say vg_free_count "$2")
 gb=$((1073741824 / $(say vg_extent_size "$2"))); ek=$(((sonra - once + gb / 2) / gb * gb))
 [ "$ek" -le "$sonra" ] || ek=$((ek - gb))
@@ -692,13 +713,9 @@ def bolum_buyut(no):
     """KeyLab'ın kurduğu, açık VM'de disk sonundaki boş alanı bölüme katar: tek bölümde /, ayrı bölümlerde Docker ise /var, değilse /"""
     c = ayar("vm", no)
     lvm, hedef = c["bilgi"].get("duzen") == "lvm", "var" if c["bilgi"].get("tur") == "docker" else "root"
-    rc, out, err = kos("qm", "guest", "exec", no, "--timeout", "300", "--", "/bin/sh", "-c", BUYUT, "sh", *(["lvm", VG, hedef] if lvm else ["tek", "/"]), sure=330)
-    try:
-        j = json.loads(out) if not rc else {"err-data": err}
-    except ValueError:
-        j = {"err-data": out}
-    if j.get("exitcode") != 0:
-        raise Hata("VM'in içindeki bölüm büyütülemedi: %s" % temiz(sebep(str(j.get("err-data") or ""))))
+    neden = vm_betik(no, 300, BUYUT, *(["lvm", VG, hedef] if lvm else ["tek", "/"]))
+    if neden:
+        raise Hata("VM'in içindeki bölüm büyütülemedi: %s" % neden)
     yol = "/var" if lvm and hedef == "var" else "/"
     gb = (bolumler(lsblk(no)) or {}).get(yol)
     if lvm and gb and gb == int(gb):                                                # kart bölümleri bu kayıtla karşılaştırır
@@ -873,10 +890,10 @@ disk=; i=0
 while :; do
   for l in /dev/disk/by-id/*_"$1"; do [ ! -b "$l" ] || disk=$(readlink -f "$l"); done
   [ -z "$disk" ] || break
-  i=$((i + 1)); [ "$i" -le 30 ] || { echo "yeni disk VM'de görünmedi" >&2; exit 1; }
+  i=$((i + 1)); [ "$i" -le 30 ] || { echo disk-gorunmedi >&2; exit 1; }
   sleep 1
 done
-[ "$(lsblk -nro NAME "$disk" | wc -l)" -eq 1 ] && [ -z "$(blkid -p "$disk" 2>/dev/null || true)" ] || { echo "yeni disk boş değil, biçimlendirilmedi" >&2; exit 1; }
+[ "$(lsblk -nro NAME "$disk" | wc -l)" -eq 1 ] && [ -z "$(blkid -p "$disk" 2>/dev/null || true)" ] || { echo disk-dolu >&2; exit 1; }
 mkfs.ext4 -q "$disk"
 uuid=$(blkid -p -s UUID -o value "$disk")
 mkdir -p "$2"
@@ -885,15 +902,6 @@ mount "$disk" "$2"
 printf 'UUID=%s %s ext4 defaults,nofail 0 2\n' "$uuid" "$2" >> /etc/fstab
 systemctl daemon-reload >/dev/null 2>&1 || true
 """
-
-
-def disk_bagla(no, seri, yol):
-    rc, out, err = kos("qm", "guest", "exec", no, "--timeout", "600", "--", "/bin/sh", "-c", BAGLA, "sh", seri, yol, sure=630)
-    try:
-        j = json.loads(out) if not rc else {"err-data": err}
-    except ValueError:
-        j = {"err-data": out}
-    return "" if j.get("exitcode") == 0 else temiz(sebep(str(j.get("err-data") or "")))
 
 
 def disk_ekle(i):
@@ -926,10 +934,9 @@ def disk_ekle(i):
     rc, _, err = kos(KOMUT[tur][1], "set", no, "--" + ad, deger, sure=3600)
     if rc:
         raise Hata("%s: disk eklenemedi: %s" % (kim, sebep(err)))
-    hata = disk_bagla(no, seri, yol) if yol and tur == "vm" else ""
-    if hata:                                                                        # disk duruyor: okuma sürsün, kartta görünsün
-        print("UYARI: %s: disk eklendi (%s) ama klasöre bağlanamadı: %s. VM'i kapatıp diski silin, sonra yeniden deneyin." % (kim, ad, hata))
-        return
+    hata = vm_betik(no, 600, BAGLA, seri, yol) if yol and tur == "vm" else ""
+    if hata:
+        raise Yarim("%s: disk eklendi (%s) ama klasöre bağlanamadı: %s. VM'i kapatıp diski silin, sonra yeniden deneyin." % (kim, ad, hata))
     print("%s: %s GB disk eklendi (%s).%s" % (kim, boy.group(1), ad, " %s klasöründe." % yol if yol else " VM'in içinde boş bir disk olarak görünür; biçimlendirip bağlamak size kalmış."))
 
 
@@ -1099,8 +1106,7 @@ def kopya_kimligi(tur, no, ad, macler):
     try:
         kimlik_yenile(tur, no, ad, macler)
     except Hata as e:
-        print("UYARI: kopya duruyor ama kimliği yenilenemedi (%s). Aslıyla aynı anda çalıştırmayın ya da kopyayı silip yeniden deneyin." % e)
-        return
+        raise Yarim("%s (%s) açıldı ama kimliği yenilenemedi: %s. Aslıyla aynı anda çalıştırmayın ya da silip yeniden deneyin." % (ad, no, e))
     print("Kopyanın makine kimliği, SSH sunucu anahtarı, ağ ayarındaki MAC adresi ve adı yenilendi. Kapalı durumda; başlatmak size kalmış.")
 
 
@@ -1508,5 +1514,8 @@ def main():
 
 try:
     main()
+except Yarim as e:
+    print(e, file=sys.stderr)
+    sys.exit(3)
 except Hata as e:
     sys.exit(str(e))

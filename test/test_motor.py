@@ -130,8 +130,9 @@ if me == "qm":
     if a[:2] == ["guest", "cmd"]: bit(s["ip"])
     if a[:2] == ["guest", "exec"]:
         k = a[a.index("--") + 1]
+        if not " ".join(a).isascii(): ol("VM " + n + " qga command 'guest-exec' failed - got timeout")   # gerçek Proxmox harf sayısı kadar bayt yazar: mesajın sonu kesilir
         if k == "/bin/sh" and any("machine-id" in x for x in a): open(b + "/betik", "w").write(V[n].get("net0", "") + " | " + " ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
-        if k == "/bin/sh" and any("mkfs" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("baglarc", 0), "exited": 1, "err-data": "x\nyeni disk boş değil\n"})
+        if k == "/bin/sh" and any("mkfs" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("baglarc", 0), "exited": 1, "err-data": "x\ndisk-dolu\n"})
         if k == "/bin/sh":
             if s.get("buyumez"): bit({"exitcode": 1, "exited": 1, "err-data": "x\nFAILED: kotu\n"})
             s["icerde"]["lsblk"] = s["buyumus"]; bit({"exitcode": 0, "exited": 1})
@@ -725,7 +726,7 @@ with tempfile.TemporaryDirectory() as tmp:
         seri = re.search(r"serial=(keylab[0-9a-f]{12})$", c[0]) if rc == 0 and c else None
         check("KeyLab VM'inde disk bağlanır; betik yalnız yeni diskin seri numarasını alır", (0, True, True), (rc, bool(seri) and c == ["qm set 105 --scsi1 local-lvm:20,discard=on,serial=" + seri.group(1)], bool(seri) and (b / "betik").read_text() == seri.group(1) + " /mnt/veri") if rc == 0 else (rc, ekran))
         rc, ekran, c = bagla(baglarc=1)
-        check("bağlanamazsa uyarır, diski bildirir", (0, True), (rc, "UYARI" in ekran and "(scsi1)" in ekran and "yeni disk boş değil" in ekran))
+        check("bağlanamazsa işlem düşer, diski bildirir", (3, True), (rc, "(scsi1)" in ekran and "yeni disk boş değil" in ekran))
         for ad, x, vmx, aranan in (("kapalı VM'de klasör", {}, {"status": "stopped"}, "açık ve yanıt veren"), ("yanıt vermeyen VM", {}, {"kurulu": False}, "açık ve yanıt veren"), ("dolu klasör", {"ls": "a\n"}, {}, "boş değil"), ("bağlı ya da fstab'da yazılı klasör", {"findmnt": "x\n"}, {}, "zaten bir disk")):
             rc, ekran, c = bagla(x, vmx)
             check("disk bağlama reddi: " + ad, (1, True, []), (rc, aranan in ekran, c))
@@ -796,7 +797,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("kopyanın aslına dokunulmaz", [], [x for x in c if re.search(r"(set|start|stop|shutdown) 200\b", x)])
         rc, ekran, c = vm_kopya(kimlikrc=1)
         y = state()["vm"]["105"]
-        check("kimlik yenilenemezse uyarır, kapatır, ağı geri bağlar", (0, True, "stopped", "virtio=BC:24:11:FF:00:00,bridge=vmbr0"), (rc, "UYARI: kopya duruyor" in ekran, y["status"], y["net0"]))
+        check("kimlik yenilenemezse işlem düşer, kapatır, ağı geri bağlar", (3, True, "stopped", "virtio=BC:24:11:FF:00:00,bridge=vmbr0"), (rc, "web2 (105) açıldı ama" in ekran, y["status"], y["net0"]))
         kurulu()
         etiket = state()["vm"]["105"]["tags"]
 
@@ -881,6 +882,9 @@ with tempfile.TemporaryDirectory() as tmp:
         setup(iso=[])
         rc, ekran = oyna("vm-olustur.yml", [], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
         check("denetim geçmezse parola sorulmaz ve neden görünür", (True, False, True), (rc not in (0, None), "görünmez): " in ekran, "Hiçbir şey yapılmadı: Ubuntu Server ISO'su bulunamadı" in ekran))
+        kurulu(vmx={"status": "running", "ide2": "none,media=cdrom", "ide3": "none,media=cdrom"}, baglarc=1)
+        rc, ekran = oyna("disk-ekle.yml", [], proxmox_guest="vm 105 web1", proxmox_size="disk=5", proxmox_store="local-lvm", proxmox_setting="yol=/mnt/veri")
+        check("yarım kalan iş: işlem düşer, neden görünür, yeni hâli yine okunur", (True, True, True), (rc not in (0, None), "Yarım kaldı: web1 (105)" in ekran, "SSHPOCKET_RESULT proxmox.disk_add konuk=3" in ekran))
         kurulu()
         rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
         check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
