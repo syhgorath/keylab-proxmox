@@ -13,6 +13,11 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **Genel durum:** aynı okumada sunucunun işlemci, bellek ve disk kullanımı, depoların doluluğu ve Proxmox'un son görevleri.
 - **ISO indirme (`iso_download`):** en yeni Ubuntu Server ISO'sunu seçilen depoya indirir, özetini doğrular.
 - **ISO silme (`iso_delete`):** Ubuntu Server ISO'sunu siler; bir VM'e takılıysa ya da bir snapshot'ta kullanılıyorsa silmez ve hangisi olduğunu yazar.
+- **Ayarlar (`settings`):** sunucuyla birlikte başlama, var olan container'ın adresi (DHCP ya da sabit IP), VM'e ISO takma ve çıkarma.
+- **Ek disk (`disk_add`):** VM'e boş disk, container'a seçilen klasöre bağlı disk ekler.
+- **Kopyalama (`clone`):** kapalı VM ya da container'ın tam kopyasını açar. KeyLab'ın kurduğu konukta makine kimliği, SSH sunucu anahtarı ve ad yenilenir; sabit IP'li container'ın kopyası DHCP'ye geçer.
+- **Zamanlanmış yedek (`backup_schedule`, `backup_schedule_delete`):** gün, saat, depo, konuklar ve saklanacak yedek sayısı.
+- **İzleme:** okuma son 24 saatin işlemci ve bellek kullanımını ve sorunlu görevlerin son satırlarını da yazar.
 - **Güç (`power`):** VM ya da container'ı başlatma, kapatma, yeniden başlatma, zorla durdurma.
 - **Boyut (`resize`):** VM ve container'ın işlemci çekirdeğini ve belleğini değiştirme, diskini büyütme. Çalışan VM'de işlemci ve bellek yeniden başlatınca geçerli olur. KeyLab'ın kurduğu VM'de disk büyüyünce içindeki bölüm de büyür.
 - **Snapshot (`snapshot`, `snapshot_rollback`, `snapshot_delete`):** VM ve container'da snapshot alma, geri dönme, silme. Çalışan konuk geri dönüşten sonra yeniden başlatılır. Geri dönme, sunucu adı yazılarak onaylanır.

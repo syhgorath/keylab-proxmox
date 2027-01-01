@@ -29,6 +29,11 @@
 | `backup_delete` | **geri alınamaz** | sunucu adı yazılır | tek yedeği siler |
 | `iso_download` | değiştirir | e/h | seçilen depoya en yeni Ubuntu Server ISO'sunu indirir |
 | `iso_delete` | değiştirir | e/h | kullanılmayan Ubuntu Server ISO'sunu siler |
+| `settings` | değiştirir | e/h | sunucuyla birlikte başlama, container adresi, VM'e takılı ISO |
+| `disk_add` | değiştirir | e/h | yeni, boş disk ekler |
+| `clone` | değiştirir | e/h | kapalı konuğun tam kopyasını açar |
+| `backup_schedule` | değiştirir | e/h | zamanlanmış yedek açar |
+| `backup_schedule_delete` | değiştirir | e/h | zamanlamayı siler, yedekler durur |
 | `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM ya da container'ı diskleriyle siler |
 
 Kurallar, istek biçimleri ve çıktı: [docs/sema.md](docs/sema.md).

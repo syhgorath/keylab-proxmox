@@ -1,0 +1,17 @@
+# Kapalı konuğun tam kopyasını açar, KeyLab'ın kurduğunun kimliğini yeniler; sonra yeniden okur.
+- name: Clone the guest
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Clone the guest
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: kopyala
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.clone"

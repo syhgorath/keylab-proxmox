@@ -18,7 +18,7 @@ import lib  # noqa: E402
 from lib import check_eq as check  # noqa: E402
 
 SCRIPT = (ROOT / "roles/proxmox_motor/files/motor.py").read_text(encoding="utf-8")
-KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | degistirme | playbook; verilmezse hepsi
+KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | degistirme | gunluk | playbook; verilmezse hepsi
 PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " + "A" * 68
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, shlex, shutil, sys
@@ -41,14 +41,23 @@ if me == "pvesm" and a[0] == "free" and ":iso/" in a[1]:
     s["iso"].remove(a[1]); bit()
 if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
+if me == "pvesh" and a[:2] == ["create", "/cluster/backup"]:
+    s["zaman"].append({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); bit()
+if me == "pvesh" and a[0] == "delete": s["zaman"] = [z for z in s["zaman"] if z["id"] != a[1].split("/")[-1]]; bit()
+if me in ("qm", "pct") and a[0] == "clone":
+    k = V if me == "qm" else C
+    k[a[2]] = {**k[a[1]], "name": a[4], "status": "stopped"}; bit()
 if me == "pvesh" and a[0] == "create":
     if s.get("indirhata"): print("TASK ERROR: checksum mismatch"); bit()
     s["iso"].append(a[1].split("/")[4] + ":iso/" + a[a.index("--filename") + 1]); bit("UPID:x")
 if me == "pvesh":
     p = a[1]
     if p == "/nodes": ol("yok") if s.get("durumsuz") else bit([{"node": "baska", "cpu": 1}, {"node": "pve", "cpu": 0.126, "mem": 2 * 1024 ** 3, "maxmem": 16 * 1024 ** 3, "disk": 9 * 1024 ** 3, "maxdisk": 90 * 1024 ** 3, "uptime": 777}])
+    if p == "/cluster/backup": bit(s["zaman"])
+    if p.endswith("/rrddata"): ol("yok") if s.get("durumsuz") else bit(s.get("rrd", []))
+    if "/tasks/" in p: bit([{"n": n, "t": "satir %d" % n} for n in range(1, 21)])
     if p.endswith("/version"): bit({"version": "9.1.1", "release": "9.1"})
-    if p.endswith("/tasks"): ol("yok") if s.get("durumsuz") else bit([{"type": "vzdump", "id": "101", "user": "root@pam", "starttime": 50, "endtime": 60, "status": "job errors"}, {"type": "qmstart", "id": "101", "user": "root@pam", "starttime": 90}])
+    if p.endswith("/tasks"): ol("yok") if s.get("durumsuz") else bit([{"type": "vzdump", "id": "101", "user": "root@pam", "starttime": 50, "endtime": 60, "status": "job errors", "upid": "UPID:pve:0001:02:03:vzdump:101:root@pam:"}, {"type": "qmstart", "id": "101", "user": "root@pam", "starttime": 90}])
     if p == "/cluster/nextid":
         if "--vmid" in a: bit(rc=2 if a[a.index("--vmid") + 1] in {**V, **C} else 0)
         bit(105)
@@ -85,7 +94,7 @@ if me == "pct" and a[0] == "exec":
     bit(s["icerde"].get(k) or "", 0 if s["icerde"].get(k) is not None else 1)
 if me == "pct" and a[0] == "set" and a[2] == "--description": C[a[1]]["description"] = a[3]; bit()
 if me == "pct" and a[0] == "set":
-    C[a[1]].update({"hostname": a[3], "name": a[3]} if a[2] == "--hostname" else {}); bit()
+    C[a[1]].update({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); C[a[1]]["name"] = C[a[1]].get("hostname", C[a[1]]["name"]); bit()
 if me in ("qm", "pct") and a[0] in ("snapshot", "rollback", "delsnapshot"):
     if s.get("snaphata"): ol(s["snaphata"])
     bit()
@@ -99,6 +108,7 @@ if me == "qm":
     if a[:2] == ["guest", "cmd"]: bit(s["ip"])
     if a[:2] == ["guest", "exec"]:
         k = a[a.index("--") + 1]
+        if k == "/bin/sh" and "machine-id" in a[-3]: open(b + "/betik", "w").write(V[n].get("net0", "")); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
         if k == "/bin/sh":
             if s.get("buyumez"): bit({"exitcode": 1, "exited": 1, "err-data": "x\nFAILED: kotu\n"})
             s["icerde"]["lsblk"] = s["buyumus"]; bit({"exitcode": 0, "exited": 1})
@@ -151,6 +161,7 @@ with tempfile.TemporaryDirectory() as tmp:
              "ip": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4"}]}, {"name": "docker0", "ip-addresses": [{"ip-address": "172.17.0.1", "ip-address-type": "ipv4"}]},
                     {"name": "ens18", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "ipv6"}, {"ip-address": "192.0.2.7", "ip-address-type": "ipv4"}]}],
              "icerde": {"lsblk": lsblk(), "sshd": "port 22\npasswordauthentication no\n", "systemctl": "", "cat": "ssh-ed25519 " + "A" * 68 + " root@web1\n"}}
+        s["zaman"] = [{"id": "backup-1", "schedule": "sun 01:00", "storage": "local", "all": 1, "enabled": 0, "prune-backups": {"keep-last": "3"}, "next-run": 99}]
         s["yedekadi"], s["yedek"] = "eski", [{"volid": Y101, "ctime": 100, "size": 3 * GIB, "notes": "eski\nx"}, {"volid": Y102, "ctime": 300, "size": 5, "protected": 1}, {"volid": Y777, "ctime": 200}, {"volid": PBS, "ctime": 50, "notes": "pbs"},
                                               {"volid": "local:backup/../x.vma.zst"}, {"volid": "local:backup/vzdump-openvz-9-2020_01_01-00_00_00.tar"}]
         s.update(kw)
@@ -168,7 +179,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesh create|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesh create|pvesm free|pvesh delete|(qm|pct) (clone|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -598,6 +609,121 @@ with tempfile.TemporaryDirectory() as tmp:
         gorev = next(t for t in lib.load("roles/proxmox_motor/tasks/main.yml") if "ansible.builtin.command" in t)
         check("istek sunucunun günlüğüne de yazılmaz (no_log)", True, gorev.get("no_log"))
 
+    if KISIM in ("", "gunluk"):
+        Q101, L102 = b / "etc/pve/qemu-server/101.conf", b / "etc/pve/lxc/102.conf"
+        eski101, eski102 = Q101.read_text(), L102.read_text()
+        son = lambda: [c for c in degistirdi() if " " in c]  # noqa: E731
+        ISTEK_VM, ISTEK_CT = {"konuk": "vm 101 eski"}, {"konuk": "ct 102 dns"}
+
+        def dene(is_, **kw):
+            rc, out, err = run(is_, **kw)
+            return rc, out + err, son()
+
+        def red(ad, is_, aranan, **kw):
+            rc, ekran, c = dene(is_, **kw)
+            check("red: " + ad, (1, True, []), (rc, aranan in ekran and "Traceback" not in ekran, c) if aranan in ekran else (rc, ekran[-300:]))
+
+        print("-- okunan ayarlar, grafik, zamanlama")
+        NET, VMCONF = "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:01,ip=192.0.2.60/24,gw=192.0.2.1,type=veth", "#onboot: 1\nboot: order=scsi0\nonboot: 1\nide2: local:iso/debian-13.iso,media=cdrom,size=3G\nscsi0: local-lvm:vm-101-disk-0,size=80G\nscsi1: local-lvm:vm-101-disk-1,size=500G\nnet0: virtio=AA,bridge=vmbr0\n\n[ilk]\nonboot: 0\nscsi2: x:y,size=1G\n"
+        Q101.write_text(VMCONF)
+        L102.write_text(f"net0: {NET}\nrootfs: local-lvm:x,size=8G\nmp0: local-lvm:y,mp=/mnt/veri,size=20G\n")
+        setup(rrd=[{"time": 1800 * 50, "cpu": 0.5, "mem": 1, "maxmem": 4}, {"time": 1800 * 50 - 60, "cpu": 0.3, "mem": 1, "maxmem": 4}, {"time": 1800 * 49, "memused": 3, "memtotal": 4}, {"time": 1800 * 47}, {"time": 1, "cpu": 1}])
+        o = json.loads(run("oku")[1])
+        v, c = o["guests"]
+        check("VM ayarları", (True, "local:iso/debian-13.iso", [{"name": "scsi1", "size": 500, "path": ""}], ""), (v["onboot"], v["cd"], v["disks"], v["net"]))
+        check("container ayarları", (False, "192.0.2.60/24", "192.0.2.1", "vmbr0", [{"name": "mp0", "size": 20, "path": "/mnt/veri"}], ""), (c["onboot"], c["net"], c["gateway"], c["bridge"], c["disks"], c["cd"]))
+        check("grafik: 48 dilim, ortalama, boşluk -1", (48, [-1, 40], [75, 25], True, False), (len(o["series"]["cpu"]), o["series"]["cpu"][-2:], o["series"]["memory"][-2:], v["series"] == o["series"], "series" in c))
+        check("sorunlu görevin son satırları", [("qmstart", 0), ("vzdump", 15)], [(g["type"], len(g["log"])) for g in o["tasks"]])
+        check("görevin kimliği dışarı yazılmaz", False, "UPID" in json.dumps(o))
+        check("takılabilen ISO'lar", 3, len(o["cds"]))
+        check("zamanlama okunur", [{"id": "backup-1", "on": False, "when": "sun 01:00", "store": "local", "guests": [], "all": True, "keep": 3, "next": 99}], o["schedules"])
+        setup(iso=["local:iso/keylab-ayar-105.iso"], durumsuz=True)
+        o = json.loads(run("oku")[1])
+        check("ayar ISO'su listelenmez; grafik alınamazsa okuma sürer", ([], [], 2), (o["cds"], o["series"]["cpu"], len(o["guests"])))
+
+        print("-- ayarlar")
+        yaz = lambda **kw: [setup(**kw), degis(vm={**state()["vm"], "101": {**state()["vm"]["101"], "ide2": "none,media=cdrom", "scsi0": "local-lvm:x,size=80G"}}, ct={"102": {**state()["ct"]["102"], "net0": NET, "rootfs": "local-lvm:x,size=8G"}})]  # noqa: E731
+        for ad, hedef, metin, bekle in (("açılışta başlat", ISTEK_VM, "acilis=1", "qm set 101 --onboot 1"), ("container'da kapat", ISTEK_CT, "acilis=0", "pct set 102 --onboot 0"), ("ISO tak", ISTEK_VM, "iso=local:iso/debian-13.iso", "qm set 101 --ide2 local:iso/debian-13.iso,media=cdrom"),
+                                        ("DHCP'ye geç", ISTEK_CT, "ip=dhcp", "pct set 102 --net0 " + NET.replace("ip=192.0.2.60/24,gw=192.0.2.1,", "") + ",ip=dhcp"),
+                                        ("sabit IP", ISTEK_CT, "ip=192.0.2.61/24 gw=192.0.2.1", "pct set 102 --net0 " + NET.replace("ip=192.0.2.60/24,gw=192.0.2.1,", "") + ",ip=192.0.2.61/24,gw=192.0.2.1")):
+            yaz()
+            check(ad, (0, [bekle]), (lambda x: (x[0], x[2]) if x[0] == 0 else x)(dene("ayarla", ayar=metin, **hedef)))
+        yaz(dolu=["192.0.2.60"])
+        check("kendi adresi dolu sayılmaz", 0, dene("ayarla", ayar="ip=192.0.2.60/25 gw=192.0.2.1", **ISTEK_CT)[0])
+        yaz()
+        degis(vm={"101": {**state()["vm"]["101"], "ide2": "local:iso/x.iso,media=cdrom", "sata1": "nas:iso/y.iso,media=cdrom"}})
+        check("bütün ISO'lar çıkar", ["qm set 101 --ide2 none,media=cdrom --sata1 none,media=cdrom"], dene("ayarla", ayar="iso=yok", **ISTEK_VM)[2])
+        for ad, hedef, metin, aranan in (("boş istek", ISTEK_VM, "", "Değişecek"), ("bilinmeyen alan", ISTEK_VM, "args=-x", "anlaşılamadı"), ("yinelenen", ISTEK_VM, "acilis=1 acilis=0", "anlaşılamadı"), ("bozuk açılış", ISTEK_VM, "acilis=2", "anlaşılamadı"), ("VM'de adres", ISTEK_VM, "ip=dhcp", "yalnız container"),
+                                         ("geçitsiz", ISTEK_CT, "ip=192.0.2.61/24", "birlikte"), ("DHCP'de geçit", ISTEK_CT, "ip=dhcp gw=192.0.2.1", "birlikte"), ("adressiz geçit", ISTEK_CT, "gw=192.0.2.1", "Sabit IP"), ("adreste seçenek", ISTEK_CT, "ip=192.0.2.61/24,hwaddr=x gw=192.0.2.1", "biçiminde"),
+                                         ("container'da ISO", ISTEK_CT, "iso=yok", "yalnız VM"), ("olmayan ISO", ISTEK_VM, "iso=local:iso/yok.iso", "bulunamadı"), ("takılı olmayanı çıkarma", ISTEK_VM, "iso=yok", "takılı ISO yok"), ("ad değişmiş", {"konuk": "vm 101 baska"}, "acilis=1", "")):
+            yaz()
+            red(ad, "ayarla", aranan, ayar=metin, **hedef)
+        yaz(dolu=["192.0.2.70"])
+        red("dolu adres", "ayarla", "başka bir cihaz", ayar="ip=192.0.2.70/24 gw=192.0.2.1", **ISTEK_CT)
+
+        print("-- ek disk")
+        for ad, hedef, kw, bekle in (("VM", ISTEK_VM, {}, "qm set 101 --scsi1 local-lvm:20"), ("container", ISTEK_CT, {"ayar": "yol=/mnt/veri"}, "pct set 102 --mp0 local-lvm:20,mp=/mnt/veri,backup=1")):
+            yaz()
+            check(ad + " diski", (0, [bekle]), (lambda x: (x[0], x[2]))(dene("diskekle", boyut="disk=20", depo="local-lvm", **hedef, **kw)))
+        for ad, hedef, kw, aranan in (("boyutsuz", ISTEK_VM, {"boyut": ""}, "boyutu"), ("seçenekli boyut", ISTEK_VM, {"boyut": "disk=20,x=1"}, "boyutu"), ("uymayan depo", ISTEK_VM, {"depo": "local"}, "VM diski"), ("VM'de klasör", ISTEK_VM, {"ayar": "yol=/mnt/a"}, "klasör"), ("container'da klasörsüz", ISTEK_CT, {}, "klasör"),
+                                      *((f"klasör {y}", ISTEK_CT, {"ayar": "yol=" + y}, "gibi olmalı") for y in ("/etc/x", "/mnt", "/mnt/../etc", "/mnt/a,ro=1", "mnt/a", "/var/log/x"))):
+            yaz()
+            red("disk " + ad, "diskekle", aranan, **{"boyut": "disk=20", "depo": "local-lvm", **hedef, **kw})
+        yaz()
+        degis(ct={"102": {**state()["ct"]["102"], "mp0": "local-lvm:y,mp=/mnt/veri,size=20G"}})
+        for y in ("/mnt/veri", "/mnt/veri/alt"):
+            red("dolu klasör " + y, "diskekle", "zaten bir disk", boyut="disk=20", depo="local-lvm", ayar="yol=" + y, **ISTEK_CT)
+        yaz()
+        degis(ct={"102": {**state()["ct"]["102"], "status": "running"}}, icerde={"ls": "dosya\n"})
+        red("içi dolu klasör", "diskekle", "boş değil", boyut="disk=20", depo="local-lvm", ayar="yol=/mnt/veri", **ISTEK_CT)
+
+        print("-- kopya")
+        yaz()
+        red("açık konuk", "kopyala", "Önce kapatın", ayar="ad=web2", depo="local-lvm", **ISTEK_VM)
+        rc, ekran, c = dene("kopyala", ayar="ad=dns2", depo="local-lvm", **ISTEK_CT)
+        check("KeyLab'ın kurmadığı container: kopyalanır, DHCP'ye geçer, içi değişmez", (0, "pct clone 102 105 --hostname dns2 --full 1 --storage local-lvm", 2, True, True), (rc, c[0], len(c), c[-1].endswith(",ip=dhcp"), "UYARI" in ekran) if rc == 0 else (rc, ekran))
+        for ad, kw, aranan in (("adsız", {"ayar": ""}, "Ad küçük"), ("bozuk ad", {"ayar": "ad=-x"}, "Ad küçük"), ("var olan ad", {"ayar": "ad=eski"}, "zaten var"), ("uymayan depo", {"depo": "local"}, "CT diski")):
+            yaz()
+            red("kopya " + ad, "kopyala", aranan, **{"ayar": "ad=x2", "depo": "local-lvm", **ISTEK_CT, **kw})
+
+        def vm_kopya(**kw):
+            kurulu()
+            s = state()
+            s["vm"]["200"] = s["vm"].pop("105")
+            s["vm"]["200"].update({"ide2": "none,media=cdrom", "ide3": "none,media=cdrom", "net0": "virtio=AA,bridge=vmbr0"})
+            degis(**s, **kw)
+            return dene("kopyala", ayar="ad=web2", depo="local-lvm", konuk="vm 200 web1")
+        rc, ekran, c = vm_kopya()
+        y = state()["vm"]["105"]
+        check("KeyLab VM'i: kimlik ağ kesikken yenilenir, kapalı ve bağlı bırakılır", (0, True, "virtio=AA,bridge=vmbr0,link_down=1", "virtio=AA,bridge=vmbr0", "stopped"), (rc, "yenilendi" in ekran, (b / "betik").read_text(), y["net0"], y["status"]) if rc == 0 else (rc, ekran))
+        check("kopyanın aslına dokunulmaz", [], [x for x in c if re.search(r"(set|start|stop|shutdown) 200\b", x)])
+        rc, ekran, c = vm_kopya(kimlikrc=1)
+        y = state()["vm"]["105"]
+        check("kimlik yenilenemezse uyarır, kapatır, ağı geri bağlar", (0, True, "stopped", "virtio=AA,bridge=vmbr0"), (rc, "UYARI: kopya duruyor" in ekran, y["status"], y["net0"]))
+        kurulu()
+        red("kurulumu bitmemiş", "kopyala", "tamamlayın", ayar="ad=web2", depo="local-lvm")
+        check("kimlik betiği geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(r'KIMLIK = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
+
+        print("-- zamanlanmış yedek")
+        Z = "gun=her saat=03:00 sakla=7 konuk=hepsi"
+        setup()
+        rc, ekran, _ = dene("zamanekle", zaman=Z, depo="local")
+        z = state()["zaman"][-1]
+        check("her gün, hepsi", (0, "keylab-1", "03:00", "1", None, "keep-last=7", "local"), (rc, z["id"], z["schedule"], z.get("all"), z.get("vmid"), z["prune-backups"], z["storage"]) if rc == 0 else (rc, ekran))
+        check("günler ve konuklar; kimlik çakışmaz", (0, ("keylab-2", "mon,wed 23:30", "101,102")), (run("zamanekle", zaman="gun=mon,wed saat=23:30 sakla=3 konuk=101,102", depo="local")[0], (lambda z: (z["id"], z["schedule"], z.get("vmid")))(state()["zaman"][-1])))
+        check("eklenen okunur", [("keylab-1", True, True, [], 7), ("keylab-2", True, False, ["101", "102"], 3)], [(x["id"], x["on"], x["all"], x["guests"], x["keep"]) for x in json.loads(run("oku")[1])["schedules"][1:]])
+        check("silinir", (0, ["backup-1", "keylab-2"]), (run("zamansil", zaman="keylab-1")[0], [x["id"] for x in state()["zaman"]]))
+        for x in ("backup-1", "keylab-9", "", "keylab-2/../x"):
+            check(f"silme reddi: {x!r}", (1, 2), (run("zamansil", zaman=x)[0], len(state()["zaman"])))
+        for eski, yeni in (("her", "pzt"), ("her", "mon,mon"), ("her", "her,mon"), ("03:00", "24:00"), ("03:00", "3:00"), ("=7", "=0"), ("hepsi", "999"), ("hepsi", "101,101"), ("hepsi", "--all"), (" sakla=7", "")):
+            setup()
+            rc, _, err = run("zamanekle", zaman=Z.replace(eski, yeni), depo="local")
+            check(f"zaman reddi: {eski} → {yeni}", (1, 1, True), (rc, len(state()["zaman"]), "Traceback" not in err))
+        setup()
+        check("yedek tutmayan depo", 1, run("zamanekle", zaman=Z, depo="local-lvm")[0])
+        Q101.write_text(eski101)
+        L102.write_text(eski102)
+
     if KISIM in ("", "playbook"):
         print("-- playbook (gerçek Ansible, sahte terminal)")
         (b / "env.yml").write_text("all: {children: {proxmox: {hosts: {pve: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: '%s'}}}}}\n" % sys.executable)
@@ -643,6 +769,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
 
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
+                               ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
+                               ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
                                ("iso-indir.yml", {"proxmox_iso": "26.04", "proxmox_store": "local"}, "proxmox.iso_download konuk=4"),

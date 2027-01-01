@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 KOK = os.environ.get("MOTOR_ROOT", "")            # yalnız test
 ETIKET, VG, GB, SEMA = {"vm": "keylab-vm", "ct": "keylab-ct"}, "sistem", 1024 ** 3, 1
@@ -27,6 +28,7 @@ KULLANICI = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 DEPO = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
 KOPRU = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,14}")
 ISO = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}:iso/[A-Za-z0-9_.+-]{1,200}\.iso")
+AYAR_ISO = re.compile(r":iso/keylab-ayar-[0-9]+\.iso$")                            # parola özeti taşır; başka VM'e takılmaz
 UBUNTU = re.compile(r"ubuntu-[0-9.]+-live-server-amd64[A-Za-z0-9_.+-]*\.iso")
 SABLON = re.compile(r"(?:debian-(?:1[2-9]|[2-9][0-9])|ubuntu-(?:2[2-9]|[3-9][0-9])\.(?:04|10))-standard_[A-Za-z0-9.+~-]{1,60}_amd64\.tar\.(?:zst|gz|xz)")
 ANAHTAR = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]{40,}={0,3})")
@@ -113,8 +115,39 @@ def gorevler():
         hepsi = api("/nodes/%s/tasks" % dugum(), "--source", "all", "--limit", "30")
     except Hata:
         return []
-    r = [{"type": temiz(g.get("type", "")), "id": temiz(g.get("id", "")), "user": temiz(g.get("user", "")), "start": tam(g.get("starttime")), "end": tam(g.get("endtime")), "status": temiz(g.get("status") or "")} for g in hepsi]
-    return sorted(r, key=lambda g: -g["start"])
+    r = [{"type": temiz(g.get("type", "")), "id": temiz(g.get("id", "")), "user": temiz(g.get("user", "")), "start": tam(g.get("starttime")), "end": tam(g.get("endtime")), "status": temiz(g.get("status") or ""), "upid": str(g.get("upid", ""))} for g in hepsi]
+    r, n = sorted(r, key=lambda g: -g["start"]), 0
+    for g in r:
+        upid, g["log"] = g.pop("upid"), []
+        if g["status"] in ("", "OK") or n == 5 or not re.fullmatch(r"UPID:[A-Za-z0-9:._@!-]{1,250}", upid):
+            continue
+        n += 1                                                                      # en yeni beş sorunlu görevin son satırları
+        try:
+            g["log"] = [temiz(s.get("t", "")) for s in api("/nodes/%s/tasks/%s/log" % (dugum(), upid), "--limit", "5000")][-15:]
+        except (Hata, AttributeError, TypeError):
+            pass
+    return r
+
+
+def grafik(yol):
+    """Son 24 saat → {cpu: [%], memory: [%]}, 30 dakikalık 48 ortalama; ölçüm olmayan dilim -1. Alınamazsa boş."""
+    try:
+        r = [x for x in api(yol + "/rrddata", "--timeframe", "day", "--cf", "AVERAGE") if x.get("time")]
+        son = max(tam(x["time"]) for x in r)
+    except (Hata, ValueError, AttributeError, TypeError):
+        return {"cpu": [], "memory": []}
+    dilim = [([], []) for _ in range(48)]
+    for x in r:
+        k = 47 - (son - tam(x["time"])) // 1800
+        if k < 0:
+            continue
+        toplam, kullanilan = x.get("memtotal") or x.get("maxmem"), x.get("memused") if x.get("memused") is not None else x.get("mem")
+        if x.get("cpu") is not None:
+            dilim[k][0].append(float(x["cpu"]) * 100)
+        if toplam and kullanilan is not None:
+            dilim[k][1].append(float(kullanilan) * 100 / float(toplam))
+    cpu, bellek = ([min(100, max(0, round(sum(d[n]) / len(d[n])))) if d[n] else -1 for d in dilim] for n in (0, 1))
+    return {"cpu": cpu, "memory": bellek}
 
 
 def iso_bul(surum):
@@ -207,7 +240,7 @@ def donanim():
 
 def ortam():
     """Yeni VM için gereken her şey: depolar, ISO'lar, köprüler, sınırlar."""
-    d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "sablon": {}, "iso": [], "ag": []}
+    d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "sablon": {}, "iso": [], "cd": [], "ag": []}
     for ad, (tur, bos, toplam) in depolar().items():
         for icerik, yer in (("images", "depo"), ("rootdir", "ct"), ("backup", "yedek"), ("vztmpl", "sablon")):
             if icerik in tur:
@@ -215,6 +248,8 @@ def ortam():
         if "iso" in tur:
             for i in api("/nodes/%s/storage/%s/content" % (d, ad), "--content", "iso"):
                 v = str(i.get("volid", ""))
+                if ISO.fullmatch(v) and not AYAR_ISO.search(v):
+                    o["cd"].append(v)
                 if ISO.fullmatch(v) and UBUNTU.fullmatch(v.split("/", 1)[1]):
                     o["iso"].append(v)
     kopruler = {str(n.get("iface", "")): {"cidr": temiz(n.get("cidr") or ""), "gateway": temiz(n.get("gateway") or "")} for n in api("/nodes/%s/network" % d, "--type", "any_bridge")}
@@ -330,8 +365,8 @@ def sablonlar(depo):
     return r
 
 
-def adres_denetle(ip, gw):
-    """Sabit IPv4 (önekli) ve ağ geçidi: aynı ağda, kullanılabilir ve boşta olmalı."""
+def adres_denetle(ip, gw, no="", kendi=()):
+    """Sabit IPv4 (önekli) ve ağ geçidi: aynı ağda, kullanılabilir ve boşta olmalı. `no` konuğunun `kendi` adresleri dolu sayılmaz."""
     try:
         if not re.fullmatch(r"[0-9.]{7,15}/[0-9]{1,2}", ip):
             raise ValueError
@@ -345,8 +380,10 @@ def adres_denetle(ip, gw):
         raise Hata("Ağ geçidi %s, %s ağında kullanılabilir başka bir adres olmalı." % (gw, ag))
     desen = re.compile(r"\bip=%s(?:/|,|$)" % re.escape(str(a.ip)), re.M)               # kapalı konuklar ping'e yanıt vermez
     for yol in sorted(glob.glob(KOK + "/etc/pve/lxc/*.conf") + glob.glob(KOK + "/etc/pve/qemu-server/*.conf")):
-        if desen.search(re.split(r"^\[", oku_dosya(yol[len(KOK):]), maxsplit=1, flags=re.M)[0]):
+        if os.path.basename(yol) != no + ".conf" and desen.search(re.split(r"^\[", oku_dosya(yol[len(KOK):]), maxsplit=1, flags=re.M)[0]):
             raise Hata("%s adresi %s numaralı konuğa verilmiş." % (a.ip, os.path.basename(yol)[:-5]))
+    if str(a.ip) in kendi:
+        return
     try:
         dolu = kos("ping", "-n", "-c", "2", "-W", "1", str(a.ip), sure=15)[0] == 0
     except Hata:
@@ -725,6 +762,220 @@ def boyut(i):
                 print("UYARI: %s" % e)
 
 
+def ayar_oku(tur, no):
+    """Ayar dosyasının şimdiki bölümü → {anahtar: değer}; API'den hızlıdır, okumada her konuk için kullanılır."""
+    ana = re.split(r"^\[", ayar_dosyasi(tur, no), maxsplit=1, flags=re.M)[0]
+    return {k: d.strip() for k, _, d in (s.partition(":") for s in ana.splitlines()) if re.fullmatch(r"[a-z]+[0-9]*", k)}
+
+
+def cd_surucu(c):
+    """→ [(ad, takılı birim)]: VM'in CD sürücüleri"""
+    return [(k, str(c[k]).split(",")[0]) for k in sorted(c) if re.fullmatch(r"(?:ide|sata|scsi)[0-9]+", k) and "media=cdrom" in str(c[k]) and "cloudinit" not in str(c[k])]
+
+
+def net_ayir(deger):
+    return dict(x.partition("=")[::2] for x in str(deger).split(",") if "=" in x)
+
+
+def ek_diskler(tur, c):
+    """Açılış diski dışındakiler: [{name, size (GB), path}]"""
+    r = []
+    for k in sorted(c):
+        m = re.search(r"(?:^|,)size=([0-9]+)([MGT])", str(c[k]))
+        if m and re.fullmatch(r"mp[0-9]+" if tur == "ct" else r"(?:scsi|virtio|sata|ide)[0-9]+", k) and "media=cdrom" not in str(c[k]):
+            r.append({"name": k, "size": int(m.group(1)) * {"M": 1, "G": 1024, "T": 1024 ** 2}[m.group(2)] // 1024, "path": temiz(net_ayir(c[k]).get("mp", ""))})
+    try:
+        ana = ana_disk(tur, c)[0]
+    except Hata:
+        ana = ""
+    return [d for d in r if d["name"] != ana]
+
+
+def hazir_mi(tur, no, m, c):
+    """KeyLab'ın açtığı ama kurulumu bitmemiş konuğa dokunulmaz."""
+    if bizim(tur, m) and (ayar_isosu(c, no) if tur == "vm" else "hazir=1" not in str(c.get("description", ""))):
+        raise Hata("%s (%s): önce kurulumu tamamlayın." % (m.get("name"), no))
+
+
+def api_ayar(tur, no):
+    return api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no))
+
+
+def secenek(i, *alanlar):
+    v = {}
+    for parca in str(i.get("ayar", "")).split():
+        k, _, d = parca.partition("=")
+        if k not in alanlar or k in v or not d:
+            raise Hata("İstek anlaşılamadı: %s" % temiz(parca)[:60])
+        v[k] = d
+    return v
+
+
+def ayarla(i):
+    """`acilis=1|0 ip=dhcp | ip=…/24 gw=… iso=yok|<birim>`: yalnız yazılanlar değişir; önce hepsi denetlenir."""
+    tur, no, m = konuk(i)
+    v, c, kim, a, metin = secenek(i, "acilis", "ip", "gw", "iso"), api_ayar(tur, no), "%s (%s)" % (m.get("name"), no), [], []
+    if not v:
+        raise Hata("Değişecek bir şey yazılmadı.")
+    hazir_mi(tur, no, m, c)
+    if "acilis" in v:
+        if v["acilis"] not in ("0", "1"):
+            raise Hata("İstek anlaşılamadı.")
+        a += ["--onboot", v["acilis"]]
+        metin.append("sunucuyla birlikte %s" % ("başlar" if v["acilis"] == "1" else "başlamaz"))
+    if "ip" in v or "gw" in v:
+        ag = net_ayir(c.get("net0", ""))
+        if tur != "ct" or not ag.get("name"):
+            raise Hata("%s: adres yalnız container'ın ilk ağ kartında değişir." % kim)
+        if (v.get("ip") == "dhcp") == ("gw" in v):
+            raise Hata("Sabit IP ağ geçidiyle birlikte yazılır, DHCP'de geçit yazılmaz.")
+        if "gw" in v:
+            adres_denetle(v.get("ip", ""), v["gw"], no, {ag.get("ip", "").split("/")[0], adres("ct", no) if m.get("status") == "running" else ""})
+        kalan = [x for x in str(c["net0"]).split(",") if not x.startswith(("ip=", "gw="))]
+        a += ["--net0", ",".join(kalan + ["ip=" + v["ip"]] + (["gw=" + v["gw"]] if "gw" in v else []))]
+        metin.append("adres %s" % ("DHCP'den alınır" if v["ip"] == "dhcp" else v["ip"]))
+    if "iso" in v:
+        if tur != "vm":
+            raise Hata("ISO yalnız VM'e takılır.")
+        cd = cd_surucu(c)
+        dolu = [k for k, b in cd if b != "none"]
+        if v["iso"] == "yok":
+            if not dolu:
+                raise Hata("%s: takılı ISO yok." % kim)
+            for k in dolu:
+                a += ["--" + k, "none,media=cdrom"]
+            metin.append("ISO çıkarıldı")
+        else:
+            if v["iso"] not in ortam()["cd"]:
+                raise Hata("ISO bulunamadı: %s. Listeyi yeniden okuyun." % temiz(v["iso"])[:100])
+            k = (dolu or [k for k, _ in cd] or [k for k in ("ide2", "ide0", "ide1", "ide3") if k not in c] or [""])[0]
+            if not k:
+                raise Hata("%s: boş CD sürücüsü yeri yok." % kim)
+            a += ["--" + k, v["iso"] + ",media=cdrom"]
+            metin.append("ISO takıldı")
+    rc, _, err = kos(KOMUT[tur][1], "set", no, *a, sure=120)
+    if rc:
+        raise Hata("%s: %s" % (kim, sebep(err)))
+    print("%s: %s.%s" % (kim, ", ".join(metin), " Bir bölümü yeniden başlatınca geçerli olur." if bekleyen(tur, no) else ""))
+
+
+def disk_ekle(i):
+    """VM'e biçimlendirilmemiş yeni disk, container'a `yol=/mnt/veri` altına bağlı yeni disk."""
+    tur, no, m = konuk(i)
+    c, v, depo, boy, kim = api_ayar(tur, no), secenek(i, "yol"), str(i.get("depo", "")), re.fullmatch(r"disk=([1-9][0-9]{0,5})", str(i.get("boyut", ""))), "%s (%s)" % (m.get("name"), no)
+    if not boy:
+        raise Hata("Disk boyutu anlaşılamadı.")
+    hazir_mi(tur, no, m, c)
+    if {"vm": "images", "ct": "rootdir"}[tur] not in depolar().get(depo, ([],))[0]:
+        raise Hata("Depo etkin değil ya da %s diski tutmuyor: %s" % (tur.upper(), temiz(depo)))
+    yol, deger = v.get("yol", ""), "%s:%s" % (depo, boy.group(1))
+    if (tur == "ct") != bool(yol):
+        raise Hata("Bağlanacak klasör container için gereklidir, VM'de yazılmaz.")
+    if yol:
+        if not re.fullmatch(r"/(?:mnt|srv|opt|media|data|home|var/lib)(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,60}){1,4}", yol):
+            raise Hata("Klasör /mnt/veri gibi olmalı (/mnt, /srv, /opt, /media, /data, /home ya da /var/lib altında).")
+        if any(yol == e or yol.startswith(e + "/") or e.startswith(yol + "/") for e in (net_ayir(d).get("mp", "") for k, d in c.items() if re.fullmatch(r"mp[0-9]+", k)) if e):
+            raise Hata("%s: bu klasöre zaten bir disk bağlı." % kim)
+        if m.get("status") == "running" and (icerde("ct", no, "ls", "-A", yol) or "").strip():           # üstüne bağlanınca içindekiler görünmez olur
+            raise Hata("%s: %s klasörü boş değil; boş ya da olmayan bir klasör yazın." % (kim, yol))
+        deger += ",mp=%s,backup=1" % yol
+    ad = next((k for k in ("%s%d" % ("mp" if tur == "ct" else "scsi", n) for n in range(0 if tur == "ct" else 1, 31)) if k not in c), "")
+    if not ad:
+        raise Hata("%s: yeni disk için yer yok." % kim)
+    rc, _, err = kos(KOMUT[tur][1], "set", no, "--" + ad, deger, sure=3600)
+    if rc:
+        raise Hata("%s: disk eklenemedi: %s" % (kim, sebep(err)))
+    print("%s: %s GB disk eklendi (%s).%s" % (kim, boy.group(1), ad, " %s klasöründe." % yol if yol else " VM'in içinde boş bir disk olarak görünür; biçimlendirip bağlamak size kalmış."))
+
+
+# kopyanın içinde koşar: aynı makine kimliğiyle DHCP aynı adresi verebilir, aynı SSH anahtarı iki sunucuyu ayırt edilemez yapar
+KIMLIK = r"""set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+ssh-keygen -A >/dev/null
+: > /etc/machine-id
+[ -L /var/lib/dbus/machine-id ] || rm -f /var/lib/dbus/machine-id
+eski=$(cat /etc/hostname)
+echo "$1" > /etc/hostname
+if [ -n "$eski" ]; then
+  yeni=$(sed "s/\b$eski\b/$1/g" /etc/hosts)
+  printf '%s\n' "$yeni" > /etc/hosts
+fi
+sync
+"""
+
+
+def kimlik_yenile(tur, no, ad):
+    """Kopyayı ağa bağlamadan açar, kimliğini yeniler, kapatır."""
+    komut, c = KOMUT[tur][1], api_ayar(tur, no)
+    aglar = {k: str(d) for k, d in c.items() if tur == "vm" and re.fullmatch(r"net[0-9]+", k)}         # container'ın makine kimliğini Proxmox kopyalarken yeniler
+
+    def yap(hata, *a, sure=300):
+        rc, out, err = kos(*a, sure=sure)
+        if rc:
+            raise Hata("%s: %s" % (hata, sebep(err)))
+        return out
+
+    def bagla(acik):
+        for k, d in aglar.items():
+            yap("ağ ayarı değişmedi", komut, "set", no, "--" + k, d if acik else ",".join([x for x in d.split(",") if not x.startswith("link_down=")] + ["link_down=1"]))
+    bagla(False)
+    try:
+        yap("açılamadı", komut, "start", no)
+        if tur == "ct":
+            yap("kimlik yenilenemedi", "pct", "exec", no, "--", "/bin/sh", "-c", KIMLIK, "sh", ad)
+        else:
+            son = time.monotonic() + int(os.environ.get("MOTOR_BEKLE", "300"))
+            while not yanit(no):
+                if time.monotonic() > son:
+                    raise Hata("yanıt vermedi")
+                time.sleep(min(5, max(0.01, son - time.monotonic())))
+            j = json.loads(yap("kimlik yenilenemedi", "qm", "guest", "exec", no, "--timeout", "60", "--", "/bin/sh", "-c", KIMLIK, "sh", ad) or "{}")
+            if j.get("exitcode") != 0:
+                raise Hata("kimlik yenilenemedi: %s" % temiz(sebep(str(j.get("err-data") or ""))))
+        yap("kapatılamadı", komut, "shutdown", no, "--timeout", "120")
+    except ValueError:
+        raise Hata("kimlik yenilenemedi")
+    finally:
+        kos(komut, "stop", no, sure=120)                                            # kapalıysa bir şey yapmaz; ağ ancak bundan sonra geri bağlanır
+        bagla(True)
+
+
+def kopyala(i):
+    tur, no, m = konuk(i)
+    c, ad, depo, kim = api_ayar(tur, no), secenek(i, "ad").get("ad", ""), str(i.get("depo", "")), "%s (%s)" % (m.get("name"), no)
+    if not AD.fullmatch(ad):
+        raise Hata("Ad küçük harf, rakam ve tireden oluşmalı.")
+    if any(str(x.get("name")) == ad for _, _, x in konuklar()):
+        raise Hata("%s adında bir konuk zaten var." % ad)
+    hazir_mi(tur, no, m, c)
+    if m.get("status") != "stopped":                                                # açıkken alınan kopya yarım yazılmış veri taşıyabilir
+        raise Hata("%s açık. Önce kapatın." % kim)
+    if {"vm": "images", "ct": "rootdir"}[tur] not in depolar().get(depo, ([],))[0]:
+        raise Hata("Depo etkin değil ya da %s diski tutmuyor: %s" % (tur.upper(), temiz(depo)))
+    yeni, komut = str(api("/cluster/nextid")), KOMUT[tur][1]
+    rc, _, err = kos(komut, "clone", no, yeni, "--name" if tur == "vm" else "--hostname", ad, "--full", "1", "--storage", depo, sure=UZUN)
+    if rc:
+        raise Hata("%s kopyalanamadı: %s" % (kim, sebep(err)))
+    print("%s kopyalandı: %s (%s)." % (kim, ad, yeni))
+    yc = api_ayar(tur, yeni)
+    for k, d in yc.items() if tur == "ct" else ():
+        if re.fullmatch(r"net[0-9]+", k) and net_ayir(d).get("ip", "dhcp") not in ("dhcp", "manual", "auto"):
+            rc, _, err = kos("pct", "set", yeni, "--" + k, ",".join([x for x in str(d).split(",") if not x.startswith(("ip=", "gw="))] + ["ip=dhcp"]))
+            if rc:
+                raise Hata("Kopyanın adresi değiştirilemedi: %s. Aslıyla aynı anda çalıştırmayın." % sebep(err))
+            print("Aslı sabit IP'li; çakışmasın diye kopya adresini DHCP'den alacak.")
+    if not bizim(tur, m):
+        print("UYARI: KeyLab'ın kurmadığı bir konuk. SSH sunucu anahtarı ve içinde yazılı ayarlar aslıyla aynı; ikisini aynı anda çalıştırmadan önce değiştirin.")
+        return
+    try:
+        kimlik_yenile(tur, yeni, ad)
+    except Hata as e:
+        print("UYARI: kopya duruyor ama kimliği yenilenemedi (%s). Aslıyla aynı anda çalıştırmayın ya da kopyayı silip yeniden deneyin." % e)
+        return
+    print("Kopyanın makine kimliği, SSH sunucu anahtarı ve adı yenilendi. Kapalı durumda; başlatmak size kalmış.")
+
+
 def snapshotlar(tur, no):
     """→ [{name, time, ram, ready}], yeniden eskiye. Ayar dosyasından okunur: pvesh konuk başına ayrı çağrı isterdi."""
     r, s = [], None
@@ -799,6 +1050,52 @@ def yedek_al(i):
         neden = re.search(r"ERROR: Backup (?:of VM \d+|job) failed - (.+)", err + "\n" + out)
         raise Hata("%s: %s" % (kim, temiz(neden.group(1)) if neden else sebep(err)))
     print("%s: yedek alındı (%s)." % (kim, depo))
+
+
+def zamanlar():
+    """Zamanlanmış yedekler; yalnız KeyLab'ın açtıkları (keylab-…) KeyLab'dan silinir."""
+    r = []
+    for j in api("/cluster/backup"):
+        sakla = j.get("prune-backups") or {}
+        sakla = sakla if isinstance(sakla, dict) else dict(x.split("=", 1) for x in str(sakla).split(",") if "=" in x)
+        r.append({"id": temiz(j.get("id", "")), "on": bool(tam(j.get("enabled", 1))), "when": temiz(j.get("schedule") or ("%s %s" % (j.get("dow") or "", j.get("starttime") or "")).strip()), "store": temiz(j.get("storage") or ""),
+                  "guests": [] if tam(j.get("all")) else [x for x in str(j.get("vmid") or "").split(",") if x.isdigit()], "all": bool(tam(j.get("all"))), "keep": tam(sakla.get("keep-last")), "next": tam(j.get("next-run"))})
+    return r
+
+
+def zaman_ekle(i):
+    """`gun=her|mon,wed saat=03:00 sakla=7 konuk=hepsi|101,102`; depo ayrı değişkende."""
+    v, depo = dict(p.partition("=")[::2] for p in str(i.get("zaman", "")).split()), str(i.get("depo", ""))
+    gunler, saat = v.get("gun", "").split(","), v.get("saat", "")
+    if set(v) != {"gun", "saat", "sakla", "konuk"} or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", saat) or not re.fullmatch(r"[1-9][0-9]{0,2}", v["sakla"]):
+        raise Hata("Yedek zamanı anlaşılamadı.")
+    if gunler != ["her"] and (len(set(gunler)) != len(gunler) or not set(gunler) <= {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}):
+        raise Hata("Yedek günü anlaşılamadı.")
+    if "backup" not in depolar().get(depo, ([],))[0]:
+        raise Hata("Depo etkin değil ya da yedek tutmuyor: %s" % temiz(depo))
+    secilen = v["konuk"].split(",")
+    yok = [n for n in secilen if n not in {n for _, n, _ in konuklar()}] if secilen != ["hepsi"] else []
+    if yok or len(set(secilen)) != len(secilen):
+        raise Hata("Konuk bulunamadı: %s. Listeyi yeniden okuyun." % temiz(", ".join(yok))[:80])
+    var, n = {z["id"] for z in zamanlar()}, 1
+    while "keylab-%d" % n in var:
+        n += 1
+    ne_zaman = saat if gunler == ["her"] else "%s %s" % (",".join(gunler), saat)
+    rc, _, err = kos("pvesh", "create", "/cluster/backup", "--id", "keylab-%d" % n, "--schedule", ne_zaman, "--storage", depo, "--mode", "snapshot", "--compress", "zstd", "--prune-backups", "keep-last=%s" % v["sakla"],
+                     "--enabled", "1", "--repeat-missed", "1", "--notes-template", "{{guestname}}", *(["--all", "1"] if secilen == ["hepsi"] else ["--vmid", ",".join(secilen)]))
+    if rc:
+        raise Hata(sebep(err))
+    print("Zamanlandı: %s, depo %s, her birinden son %s yedek saklanır." % (ne_zaman, depo, v["sakla"]))
+
+
+def zaman_sil(i):
+    ad = str(i.get("zaman", ""))
+    if not re.fullmatch(r"keylab-[1-9][0-9]{0,3}", ad) or ad not in {z["id"] for z in zamanlar()}:
+        raise Hata("Bu zamanlama bulunamadı ya da KeyLab'dan açılmadı. Listeyi yeniden okuyun.")
+    rc, _, err = kos("pvesh", "delete", "/cluster/backup/" + ad)
+    if rc:
+        raise Hata(sebep(err))
+    print("Zamanlama silindi; alınmış yedekler duruyor.")
 
 
 def yedek_bul(i):
@@ -1008,6 +1305,9 @@ def oku():
         acik = m.get("status") == "running"
         g = {"kind": tur, "id": no, "name": temiz(m.get("name") or ""), "running": acik, "mine": bizim(tur, m), "stage": "", "cores": tam(m.get("cpus")), "memory": tam(m.get("maxmem")) // 1024 ** 2,
              "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no), "unused": 0}
+        d = ayar_oku(tur, no)
+        ag = net_ayir(d.get("net0", "")) if tur == "ct" else {}
+        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d)})
         if g["mine"]:
             c = ayar(tur, no)
             cevap = acik and (tur == "ct" or yanit(no))
@@ -1020,17 +1320,23 @@ def oku():
                 disk = lsblk(no) if tur == "vm" else None
                 g["hostKey"], g["checks"], g["unused"] = parmak_izi(tur, no), kontrol(tur, no, c["bilgi"], disk), kullanilmayan(disk)
         r.append(g)
+    calisan = [g for g in r if g["running"]][:40]
+    with ThreadPoolExecutor(4) as havuz:                                            # her biri ayrı pvesh çağrısıdır
+        seri = list(havuz.map(grafik, ["/nodes/%s" % dugum()] + ["/nodes/%s/%s/%s" % (dugum(), KOMUT[g["kind"]][0], g["id"]) for g in calisan]))
+    for g, s in zip(calisan, seri[1:]):
+        g["series"] = s
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "networks": [{"name": ad, **k} for ad, k in o["kopru"].items()], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
-                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "guests": r}, ensure_ascii=False))
+                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "guests": r}, ensure_ascii=False))
 
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
-             "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i)}
+             "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:
