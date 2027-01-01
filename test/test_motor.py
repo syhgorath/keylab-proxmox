@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proxmox motoru: okuma, güç, boyut, açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+"""Proxmox motoru: okuma, güç, boyut, VM ve container açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
 import json
 import os
 import pty
@@ -18,7 +18,7 @@ import lib  # noqa: E402
 from lib import check_eq as check  # noqa: E402
 
 SCRIPT = (ROOT / "roles/proxmox_motor/files/motor.py").read_text(encoding="utf-8")
-KISIM = (sys.argv[1:] or [""])[0]                       # motor | playbook; verilmezse ikisi de
+KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | playbook; verilmezse hepsi
 PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " + "A" * 68
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, shlex, shutil, sys
@@ -44,6 +44,9 @@ if me == "pvesh":
         bit(105)
     if p.endswith("/storage"): bit(s["depo"])
     if p.endswith("/content") and a[-3] == "backup": bit([y for y in s.get("yedek", []) if y["volid"].startswith(p.split("/")[4] + ":")])
+    if p.endswith("/content") and a[-3] == "vztmpl": bit([{"volid": i} for i in s["sablon"] if i.startswith(p.split("/")[4] + ":")])
+    if p.endswith("/aplinfo"): ol("liste yok") if s["liste"] is None else bit([{"template": i} for i in s["liste"]])
+    if p.endswith("/interfaces"): bit([{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "inet"}]}, {"name": "eth0", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "inet6"}, {"ip-address": "192.0.2.8", "ip-address-type": "inet"}]}])
     if p.endswith("/content"): bit([{"volid": i} for i in s["iso"] if i.startswith(p.split("/")[4] + ":")])
     if p.endswith("/network"): bit([{"iface": i} for i in s["ag"]])
     if p.endswith(("/qemu", "/lxc")):
@@ -63,6 +66,14 @@ if me == "qmrestore" or a[0] == "restore":
     if n in k and "--force" not in a: ol("dolu")
     k[n] = {**k.get(n, {"name": s["yedekadi"]}), "status": "stopped", "kaynak": y}; bit()
 if me in ("qm", "pct") and a[0] == "resize": bit()
+if me == "pveam": bit()
+if me == "pct" and a[0] == "create":
+    C[a[1]] = {"status": "stopped", "kaynak": a[2], **{a[i][2:]: a[i + 1] for i in range(3, len(a), 2)}}; C[a[1]]["name"] = C[a[1]]["hostname"]; bit()
+if me == "pct" and a[0] == "exec":
+    k = os.path.basename(a[3])
+    if k == "bash": open(b + "/betik", "w").write(sys.stdin.read()); bit()
+    bit(s["icerde"].get(k) or "", 0 if s["icerde"].get(k) is not None else 1)
+if me == "pct" and a[0] == "set" and a[2] == "--description": C[a[1]]["description"] = a[3]; bit()
 if me == "pct" and a[0] == "set":
     C[a[1]].update({"hostname": a[3], "name": a[3]} if a[2] == "--hostname" else {}); bit()
 if me in ("qm", "pct") and a[0] in ("snapshot", "rollback", "delsnapshot"):
@@ -78,12 +89,14 @@ if me == "qm":
     if a[:2] == ["guest", "cmd"]: bit(s["ip"])
     if a[:2] == ["guest", "exec"]:
         k = a[a.index("--") + 1]
-        out = s["icerde"].get(k)
+        out = s["icerde"].get(os.path.basename(k))
         bit({"exitcode": 0 if out is not None else 1, "exited": 1, "out-data": out or ""})
 ol("beklenmeyen: " + me + " " + shlex.join(a))
 '''
 SPEC = "no=105 ad=web1 kullanici=ayse tur=docker cekirdek=2 bellek=4 disk=80 depo=local-lvm iso=local:iso/ubuntu-26.04-live-server-amd64.iso ag=vmbr0 duzen=lvm root=20 var=35 log=5 audit=3 vartmp=2 home=5 swap=2"
 TEK = SPEC.split(" duzen=")[0].replace("disk=80", "disk=4").replace("bellek=4", "bellek=1") + " duzen=tek"
+UBU, DEB = "ubuntu-26.04-standard_26.04-1_amd64.tar.zst", "debian-13-standard_13.1-2_amd64.tar.zst"
+CT = f"no=105 ad=dns2 kullanici=ayse cekirdek=1 bellek=512 disk=8 depo=local-lvm sablon={UBU} ag=vmbr0"
 GIB = 1024 ** 3
 Y101, Y102, Y777 = ("local:backup/vzdump-%s-2026_12_31-01_02_03.%s.zst" % x for x in (("qemu-101", "vma"), ("lxc-102", "tar"), ("lxc-777", "tar")))
 PBS = "local:backup/vm/101/2026-12-31T01:02:03Z"
@@ -98,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
     for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
-    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "genisoimage", "openssl"):
+    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "genisoimage", "openssl"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
@@ -116,7 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
              "ct": {"102": {"status": "stopped", "name": "dns", "tags": "keylab-vm"}},
              "depo": [{"storage": "local", "active": 1, "content": "iso,vztmpl,backup", "avail": 9 * GIB, "total": 20 * GIB}, {"storage": "local-lvm", "active": 1, "content": "images,rootdir", "avail": 200 * GIB, "total": 300 * GIB},
                       {"storage": "nfs", "active": 0, "content": "images,iso", "avail": 900 * GIB, "total": 900 * GIB}],
-             "iso": ["local:iso/ubuntu-26.04-live-server-amd64.iso", "local:iso/debian-13.iso", "local:iso/ubuntu-26.04-desktop-amd64.iso"], "ag": ["vmbr0"], "bozuk": [],
+             "iso": ["local:iso/ubuntu-26.04-live-server-amd64.iso", "local:iso/debian-13.iso", "local:iso/ubuntu-26.04-desktop-amd64.iso"], "ag": ["vmbr0"], "bozuk": [], "sablon": ["local:vztmpl/" + UBU, "local:vztmpl/alpine-3.22-default_20250617_amd64.tar.xz"], "liste": [UBU, DEB, "debian-11-standard_11.7-1_amd64.tar.zst", "debian-13-standard_13.1-2_arm64.tar.zst"],
              "ip": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4"}]}, {"name": "docker0", "ip-addresses": [{"ip-address": "172.17.0.1", "ip-address-type": "ipv4"}]},
                     {"name": "ens18", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "ipv6"}, {"ip-address": "192.0.2.7", "ip-address-type": "ipv4"}]}],
              "icerde": {"lsblk": lsblk(), "sshd": "port 22\npasswordauthentication no\n", "systemctl": "", "cat": "ssh-ed25519 " + "A" * 68 + " root@web1\n"}}
@@ -137,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -152,7 +165,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (b / "etc/pve/qemu-server/101.conf").write_text(conf)
     (b / "etc/pve/lxc/102.conf").write_text("arch: amd64\n\n[temiz]\nsnaptime: 50\n")
 
-    if KISIM != "playbook":
+    if KISIM in ("", "motor"):
         print("-- okuma")
         setup()
         rc, out, err = run("oku")
@@ -207,7 +220,7 @@ with tempfile.TemporaryDirectory() as tmp:
         S = SPEC.replace
         for ad, kw, st, bekle in [
             ("eksik alan", {"istek": S("tur=docker ", "")}, {}, "eksik"), ("bilinmeyen alan", {"istek": SPEC + " x=1"}, {}, "anlaşılamadı"), ("yinelenen alan", {"istek": SPEC + " no=106"}, {}, "anlaşılamadı"),
-            ("kötü ad", {"istek": S("web1", "Web_1")}, {}, "VM adı"), ("ad seçenek olamaz", {"istek": S("web1", "--x")}, {}, "VM adı"), ("root", {"istek": S("ayse", "root")}, {}, "kullanıcı adı"), ("ISO yolu", {"istek": S("local:iso/", "local:iso/../")}, {}, "geçersiz"),
+            ("kötü ad", {"istek": S("web1", "Web_1")}, {}, "Ad küçük"), ("ad seçenek olamaz", {"istek": S("web1", "--x")}, {}, "Ad küçük"), ("root", {"istek": S("ayse", "root")}, {}, "kullanıcı adı"), ("ISO yolu", {"istek": S("local:iso/", "local:iso/../")}, {}, "geçersiz"),
             ("depo enjeksiyonu", {"istek": S("local-lvm", "local-lvm,x")}, {}, "geçersiz"), ("bilinmeyen düzen", {"istek": TEK.replace("duzen=tek", "duzen=x")}, {}, "Düzen"), ("tek düzende bölüm", {"istek": TEK + " root=2"}, {}, "anlaşılamadı"), ("sıfır", {"istek": S("home=5", "home=0")}, {}, "pozitif"), ("taşan bölümler", {"istek": S("var=35", "var=40")}, {}, "sığmıyor"),
             ("fazla bellek", {"istek": S("bellek=4", "bellek=64")}, {}, "15 GB"), ("fazla çekirdek", {"istek": S("cekirdek=2", "cekirdek=5")}, {}, "4 işlemci"),
             ("özel anahtar", {"anahtar": "-----BEGIN OPENSSH " + "PRIVATE KEY-----"}, {}, "geçersiz"), ("açıklamalı anahtar", {"anahtar": PUB + " ayse@pc"}, {}, "geçersiz"), ("iki satır anahtar", {"anahtar": PUB + "\n" + PUB}, {}, "geçersiz"),
@@ -361,6 +374,57 @@ with tempfile.TemporaryDirectory() as tmp:
         run("kur")
         check("kurulumu bitmemiş VM yedeklenmez", (1, False), (run("yedekal", depo="local")[0], "vzdump" in calls()))
 
+    if KISIM in ("", "container"):
+        print("-- container açma")
+        setup()
+        o = json.loads(run("oku")[1])
+        check("şablonlar: yalnız Debian 12+ ve Ubuntu, amd64; inmiş olan işaretli", [(UBU, True), (DEB, False)], [(t["name"], t["ready"]) for t in o["templates"]])
+        setup(liste=None)
+        check("Proxmox'un listesi okunamazsa depodakiler kalır", [UBU], [t["name"] for t in json.loads(run("oku")[1])["templates"]])
+        setup()
+        rc, out, err = run("ctdenetle", istek=CT)
+        check("container denetimi yalnız gösterir", (0, True, []), (rc, "512 MB" in out and "indirilecek" not in out, degistirdi()))
+        rc, out, err = run("ctkur", istek=CT)
+        c = state()["ct"].get("105", {})
+        check("container açılır, başlar, hazır işaretlenir", (0, "running", "dns2", "keylab-ct", "1", "nesting=1", "local-lvm:8", "name=eth0,bridge=vmbr0,ip=dhcp", "local:vztmpl/" + UBU, True),
+              (rc, c.get("status"), c.get("name"), c.get("tags"), c.get("unprivileged"), c.get("features"), c.get("rootfs"), c.get("net0"), c.get("kaynak"), c.get("description", "").endswith(" hazir=1")) if rc == 0 else (rc, out, err))
+        betik = (b / "betik").read_text()
+        check("container: parola yalnız openssl'de, özeti yalnız stdin'de", (False, False, False, True), (PAROLA in calls() + out + err, OZET in calls() + out + err, PAROLA in betik, "'ayse:" + OZET + "'" in betik))
+        check("container betiği: anahtar, parolasız SSH, root kapalı, yer tutucu kalmaz", (True, True, True, False), ("'" + PUB + "'" in betik, "PasswordAuthentication no" in betik, "PermitRootLogin no" in betik, bool(re.search(r"@[KOA]@", betik))))
+        check("container betiği geçerli bash", (0, ""), (lambda x: (x.returncode, x.stderr))(subprocess.run(["/bin/bash", "-n"], input=betik, capture_output=True, text=True)))
+        g = [g for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105"][0]
+        check("container kartı", (True, "ready", "ayse", "192.0.2.8", ["ssh_password", "services"], ["ok", "ok"], True), (g["mine"], g["stage"], g["user"], g["ip"], [k["id"] for k in g["checks"]], [k["result"] for k in g["checks"]], g["hostKey"].startswith("SHA256:")))
+        (b / "cagri").write_text("")
+        check("açık container silinmez", (1, []), (run("sil", konuk="ct 105 dns2")[0], degistirdi()))
+        s = state()
+        s["ct"]["105"]["status"] = "stopped"
+        degis(**s)
+        check("kapalı container silinir", (0, ["pct destroy 105 --purge 1"]), (run("sil", konuk="ct 105 dns2")[0], degistirdi()))
+        check("KeyLab'ın açmadığı container silinmez", (1, True), (lambda x: (x[0], "KeyLab'dan açılmadı" in x[2]))(run("sil", konuk="ct 102 dns")))
+        setup()
+        rc, out, err = run("ctkur", istek=CT.replace(UBU, DEB))
+        check("inmemiş şablon önce indirilir", (0, "pveam download local " + DEB, "local:vztmpl/" + DEB), (rc, degistirdi()[0], state()["ct"]["105"]["kaynak"]) if rc == 0 else (rc, out, err))
+        for ad, bozuk, aranan, kalan in (("indirme", "pveam", "indirilemedi", False), ("açma", "pct create", "açılamadı", False), ("başlatma", "pct start", "yarım kaldı", True), ("kurulum", "pct exec", "yarım kaldı", True), ("işaretleme", "pct set", "yarım kaldı", True)):
+            setup(bozuk=[bozuk])
+            rc, out, err = run("ctkur", istek=CT.replace(UBU, DEB))
+            check(f"{ad} düşerse", (1, True, kalan, False), (rc, aranan in err, "105" in state()["ct"], "Traceback" in err or OZET in err))
+            if kalan:
+                degis(bozuk=[])
+                check(f"{ad} düşerse kart yarım der", ["broken"], [g["stage"] for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105"])
+        for ad, kw, aranan in (("dolu numara", {"istek": CT.replace("no=105", "no=102")}, "numarası dolu"), ("var olan ad", {"istek": CT.replace("ad=dns2", "ad=eski")}, "zaten var"), ("yanlış depo", {"istek": CT.replace("depo=local-lvm", "depo=local")}, "container diski tutamıyor"),
+                               ("bilinmeyen şablon", {"istek": CT.replace(UBU, "debian-11-standard_11.7-1_amd64.tar.zst")}, "şablonu bulunamadı"), ("ağ", {"istek": CT.replace("vmbr0", "vmbr9")}, "köprüsü yok"), ("çekirdek", {"istek": CT.replace("cekirdek=1", "cekirdek=5")}, "4 işlemci"),
+                               ("bellek", {"istek": CT.replace("bellek=512", "bellek=65536")}, "15 GB"), ("az bellek", {"istek": CT.replace("bellek=512", "bellek=32")}, "en az 64"), ("root", {"istek": CT.replace("ayse", "root")}, "kullanılamaz"), ("eksik alan", {"istek": CT.replace(" ag=vmbr0", "")}, "eksik alan"),
+                               ("fazla alan", {"istek": CT + " iso=x"}, "anlaşılamadı"), ("özel anahtar", {"anahtar": "-----BEGIN"}, "anahtarı geçersiz"), ("kısa parola", {"parola": "kisa"}, "en az 12")):
+            setup()
+            rc, out, err = run("ctkur", **{"istek": CT, **kw})
+            check(f"container reddi: {ad}", (1, True, []), (rc, aranan in err, degistirdi()) if aranan in err else (rc, err))
+        setup(depo=[{"storage": "local-lvm", "active": 1, "content": "images,rootdir", "avail": 200 * GIB, "total": 300 * GIB}], sablon=[])
+        check("şablon indirecek depo yoksa söylenir", (1, True, []), (lambda x: (x[0], "Container template" in x[2], degistirdi()))(run("ctkur", istek=CT)))
+        setup()
+        (b / "dev/kvm").unlink()
+        check("container KVM istemez", 0, run("ctdenetle", istek=CT)[0])
+
+    if KISIM in ("", "motor"):
         print("-- boyut")
 
         def boy(metin, k="vm 101 eski", acik=True, **x):
@@ -410,7 +474,7 @@ with tempfile.TemporaryDirectory() as tmp:
         gorev = next(t for t in lib.load("roles/proxmox_motor/tasks/main.yml") if "ansible.builtin.command" in t)
         check("istek sunucunun günlüğüne de yazılmaz (no_log)", True, gorev.get("no_log"))
 
-    if KISIM != "motor":
+    if KISIM in ("", "playbook"):
         print("-- playbook (gerçek Ansible, sahte terminal)")
         (b / "env.yml").write_text("all: {children: {proxmox: {hosts: {pve: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: '%s'}}}}}\n" % sys.executable)
 
@@ -442,6 +506,9 @@ with tempfile.TemporaryDirectory() as tmp:
         check("parola olduğu gibi ulaşır, -vvv çıktısında görünmez", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), "Gizli'" in ekran, OZET in ekran))
         f = b / "tarama/pve/proxmox.json"
         check("liste bu bilgisayarda 0600", (0o600, 1, ["101", "102", "105"]), (lambda o: (f.stat().st_mode & 0o777, o["schema"], [g["id"] for g in o["guests"]]))(json.loads(f.read_text())))
+        setup()
+        rc, ekran = oyna("ct-olustur.yml", [PAROLA, PAROLA], proxmox_ct_spec=CT, proxmox_vm_key=PUB)
+        check("container oluşturma: sonuç satırı, parola ekranda yok", (0, True, False), (rc, "SSHPOCKET_RESULT proxmox.ct_create konuk=3" in ekran, PAROLA in ekran or OZET in ekran) if rc == 0 else (rc, ekran[-1500:]))
         setup(iso=[])
         rc, ekran = oyna("vm-olustur.yml", [], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
         check("denetim geçmezse parola sorulmaz ve neden görünür", (True, False, True), (rc not in (0, None), "görünmez): " in ekran, "Hiçbir şey yapılmadı: Ubuntu Server ISO'su bulunamadı" in ekran))

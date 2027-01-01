@@ -19,6 +19,7 @@
 | `resize` | değiştirir | e/h | tek konuğun işlemcisini, belleğini değiştirir, diskini büyütür |
 | `vm_create` | değiştirir | e/h | yeni Ubuntu VM'i açar, kurulumu başlatır |
 | `vm_finish` | değiştirir | e/h | kurulan VM'i doğrular, ISO'ları çıkarır |
+| `ct_create` | değiştirir | e/h | şablondan Debian ya da Ubuntu container açar, kullanıcısını ve SSH'ını kurar |
 | `snapshot` | değiştirir | e/h | konuğun disklerinin ve ayarlarının o anki hâlini saklar |
 | `snapshot_rollback` | **geri alınamaz** | sunucu adı yazılır | konuğu snapshot'taki hâline döndürür |
 | `snapshot_delete` | değiştirir | e/h | tek snapshot'ı siler |
@@ -26,7 +27,7 @@
 | `backup_restore` | değiştirir | e/h | yedeği ayrı bir konuk olarak açar |
 | `backup_overwrite` | **geri alınamaz** | sunucu adı yazılır | yedeği alındığı konuğun üstüne yazar |
 | `backup_delete` | **geri alınamaz** | sunucu adı yazılır | tek yedeği siler |
-| `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM'i diskleriyle siler |
+| `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM ya da container'ı diskleriyle siler |
 
 Kurallar, istek biçimleri ve çıktı: [docs/sema.md](docs/sema.md).
 

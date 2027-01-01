@@ -1,7 +1,9 @@
 # Eylem değişkenleri boş gelir; KeyLab her işlemden önce yazar, sonra siler. Biçimler: docs/sema.md
 # vm_create: açılacak VM
 proxmox_vm_spec: ""
-# vm_create: VM'e konacak SSH açık anahtarı (tür ve gövde, açıklamasız)
+# ct_create: açılacak container
+proxmox_ct_spec: ""
+# vm_create, ct_create: konacak SSH açık anahtarı (tür ve gövde, açıklamasız)
 proxmox_vm_key: ""
 # power, resize, delete, vm_finish, snapshot*, backup, backup_overwrite: hedef, "tür numara ad" ("vm 105 web1"); ad tutmazsa dokunulmaz
 proxmox_guest: ""
