@@ -1,4 +1,4 @@
-# Proxmox motoru: konukları (VM, CT) okur, güç durumunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler, snapshot ve yedek alır, geri yükler.
+# Proxmox motoru: konukları (VM, CT) okur, güç durumunu ve boyutunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler, snapshot ve yedek alır, geri yükler.
 # Şema ve kurallar: docs/sema.md. Betik ve isteği (ISTEK, JSON metni) stdin'den gelir: parola ne komut satırında ne günlükte görünür.
 import base64
 import hashlib
@@ -90,6 +90,12 @@ def depolar():
             for s in api("/nodes/%s/storage" % dugum()) if s.get("active") and DEPO.fullmatch(str(s.get("storage", "")))}
 
 
+def donanim():
+    """→ (bellek GB, çekirdek); okunamayan 0"""
+    m = re.search(r"^MemTotal:\s+(\d+) kB", oku_dosya("/proc/meminfo"), re.M)
+    return int(m.group(1)) // 1024 ** 2 if m else 0, len(re.findall(r"^processor\s*:", oku_dosya("/proc/cpuinfo"), re.M))
+
+
 def ortam():
     """Yeni VM için gereken her şey: depolar, ISO'lar, köprüler, sınırlar."""
     d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "iso": [], "ag": []}
@@ -103,9 +109,7 @@ def ortam():
                 if ISO.fullmatch(v) and UBUNTU.fullmatch(v.split("/", 1)[1]):
                     o["iso"].append(v)
     o["ag"] = sorted(str(n.get("iface", "")) for n in api("/nodes/%s/network" % d, "--type", "any_bridge") if KOPRU.fullmatch(str(n.get("iface", ""))))
-    m = re.search(r"^MemTotal:\s+(\d+) kB", oku_dosya("/proc/meminfo"), re.M)
-    o["bellek"] = int(m.group(1)) // 1024 ** 2 if m else 0
-    o["cekirdek"] = len(re.findall(r"^processor\s*:", oku_dosya("/proc/cpuinfo"), re.M))
+    o["bellek"], o["cekirdek"] = donanim()
     o["kvm"] = os.path.exists(KOK + "/dev/kvm")
     o["kume"] = os.path.exists(KOK + "/etc/pve/corosync.conf")
     return o
@@ -333,10 +337,81 @@ def sil(i):
     print("%s (%s) diskleriyle birlikte silindi. Alınmış yedeklere dokunulmadı." % (m.get("name"), no))
 
 
+def ayar_dosyasi(tur, no):
+    return oku_dosya("/etc/pve/%s/%s.conf" % ({"vm": "qemu-server", "ct": "lxc"}[tur], no))
+
+
+def bekleyen(tur, no):
+    """Yeniden başlatınca geçerli olacak ayar var mı"""
+    return bool(re.search(r"^\[(?:PENDING|pve:pending)\]\n[^\[\n]", ayar_dosyasi(tur, no), re.M))
+
+
+def ana_disk(tur, c):
+    """→ (ad, MB) büyütülecek disk: CT'de rootfs, VM'de açılış diski"""
+    ad = "rootfs"
+    if tur == "vm":
+        diskler = [k for k, v in c.items() if re.fullmatch(r"(?:scsi|virtio|sata|ide)[0-9]+", k) and "media=cdrom" not in str(v) and str(v).split(",")[0] != "none"]
+        sira = re.sub(r"^.*?order=", "", str(c.get("boot", ""))).split(",")[0].split(";") + [str(c.get("bootdisk", ""))]
+        ad = next((d for d in sira if d in diskler), diskler[0] if len(diskler) == 1 else "")
+    m = re.search(r",size=([0-9]+)([MGT])", str(c.get(ad, "")))
+    if not m:
+        raise Hata("Büyütülecek disk bulunamadı; hiçbir şey yapılmadı.")
+    return ad, int(m.group(1)) * {"M": 1, "G": 1024, "T": 1024 ** 2}[m.group(2)]
+
+
+def boyut(i):
+    """`cekirdek=4 bellek=8192 disk=100`: yalnız yazılanlar değişir. Önce hepsi denetlenir, sonra uygulanır."""
+    tur, no, m = konuk(i)
+    kim, v, metin = "%s (%s)" % (m.get("name"), no), {}, str(i.get("boyut", ""))
+    for parca in metin.split():
+        b = re.fullmatch(r"(cekirdek|bellek|disk)=([1-9][0-9]{0,7})", parca)
+        if not b or b.group(1) in v:
+            raise Hata("İstek anlaşılamadı: %s" % temiz(parca)[:60])
+        v[b.group(1)] = int(b.group(2))
+    if not v:
+        raise Hata("Değişecek bir şey yazılmadı.")
+    c, (bellek, cekirdek) = api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no)), donanim()
+    if bizim(tur, m) and ayar_isosu(c, no):
+        raise Hata("%s: önce kurulumu tamamlayın." % kim)
+    ayarlar, acik = [], m.get("status") == "running"
+    if "cekirdek" in v:
+        n, soket = v["cekirdek"], tam(c.get("sockets")) or 1
+        if cekirdek and n > cekirdek:
+            raise Hata("Bu sunucuda %d işlemci çekirdeği var." % cekirdek)
+        if c.get("vcpus") or (tur == "ct" and c.get("cpulimit")):
+            raise Hata("%s: Proxmox'ta ayrı bir işlemci sınırı (vcpus ya da cpulimit) ayarlı; çekirdek sayısını Proxmox ekranından değiştirin." % kim)
+        if n % soket:
+            raise Hata("%s %d işlemci soketli; çekirdek sayısı %d'in katı olmalı." % (kim, soket, soket))
+        ayarlar += ["--cores", str(n // soket)]
+    if "bellek" in v:
+        if v["bellek"] < 64:
+            raise Hata("Bellek en az 64 MB olmalı.")
+        if bellek and v["bellek"] > (bellek + 1) * 1024:                            # MemTotal'ın küsuru atılmıştır
+            raise Hata("Bu sunucuda %d GB bellek var." % bellek)
+        if tur == "ct" and acik and v["bellek"] <= tam(m.get("mem")) // 1024 ** 2:  # CT'de hemen geçerli olur: kullanılanın altı işlemleri öldürür
+            raise Hata("%s şu an %d MB kullanıyor; bundan az verilemez. Önce kapatın." % (kim, tam(m.get("mem")) // 1024 ** 2))
+        ayarlar += ["--memory", str(v["bellek"])]
+    if "disk" in v:
+        disk, simdi = ana_disk(tur, c)
+        if v["disk"] * 1024 <= simdi:
+            raise Hata("Disk yalnız büyütülebilir; şimdi %g GB." % round(simdi / 1024, 1))
+    komut = KOMUT[tur][1]
+    if ayarlar:
+        rc, _, err = kos(komut, "set", no, *ayarlar, sure=120)
+        if rc:
+            raise Hata("%s: %s" % (kim, sebep(err)))
+        print("%s: %s." % (kim, "yeni değerler, KeyLab'dan ya da Proxmox'tan yeniden başlatınca geçerli olur" if bekleyen(tur, no) else "işlemci ve bellek değişti"))
+    if "disk" in v:
+        rc, _, err = kos(komut, "resize", no, disk, "%dG" % v["disk"], sure=3600)
+        if rc:
+            raise Hata("%s: disk büyütülemedi: %s%s" % (kim, sebep(err), " İşlemci ve bellek değişikliği uygulandı." if ayarlar else ""))
+        print("%s: disk %d GB oldu.%s" % (kim, v["disk"], "" if tur == "ct" else " VM'in içindeki bölüm kendiliğinden büyümez."))
+
+
 def snapshotlar(tur, no):
     """→ [{name, time, ram, ready}], yeniden eskiye. Ayar dosyasından okunur: pvesh konuk başına ayrı çağrı isterdi."""
     r, s = [], None
-    for satir in oku_dosya("/etc/pve/%s/%s.conf" % ({"vm": "qemu-server", "ct": "lxc"}[tur], no)).splitlines():
+    for satir in ayar_dosyasi(tur, no).splitlines():
         m, (k, _, deger) = re.fullmatch(r"\[(.+)\]\s*", satir), satir.partition(":")
         if m:
             s = {"name": m.group(1), "time": 0, "ram": False, "ready": True} if snap_adi(m.group(1)) else None
@@ -599,7 +674,7 @@ def oku():
     for tur, no, m in konuklar():
         acik = m.get("status") == "running"
         g = {"kind": tur, "id": no, "name": temiz(m.get("name") or ""), "running": acik, "mine": bizim(tur, m), "stage": "", "cores": tam(m.get("cpus")), "memory": tam(m.get("maxmem")) // 1024 ** 2,
-             "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no)}
+             "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no)}
         if g["mine"]:
             c = ayar(no)
             cevap = acik and yanit(no)
@@ -616,7 +691,7 @@ def oku():
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
-    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "sil": lambda: sil(i),
+    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):

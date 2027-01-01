@@ -16,7 +16,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
-Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
+Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
 
 ## Hedef: `proxmox_guest`
 
@@ -25,6 +25,14 @@ Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), 
 ## Güç: `proxmox_power`
 
 `start`, `shutdown` ve `reboot` (en çok 120 sn beklenir), `stop` (fiş çekmek gibidir). KeyLab'ın açmadığı konuklarda da çalışır. Zaten istenen durumdaki konuğa dokunulmaz.
+
+## Boyut: `proxmox_size`
+
+`cekirdek=4 bellek=8192 disk=100`: bellek MB, disk GB, hepsi **yeni toplam** değerdir. Yalnız yazılanlar değişir; en az biri gerekir. Hepsi önce denetlenir, sonra uygulanır.
+
+- Çekirdek ve bellek sunucuda olandan fazla olamaz. Çok soketli VM'de çekirdek sayısı soket sayısının katı olmalıdır; `vcpus` ya da (container'da) `cpulimit` ayarlıysa çekirdek değiştirilmez.
+- Çalışan VM'de işlemci ve bellek `power reboot` ile ya da kapatıp açınca geçerli olur; VM'in içinden yeniden başlatmak yetmez. Container'da hemen geçerli olur, bu yüzden bellek o an kullanılanın altına indirilmez.
+- Disk: container'da `rootfs`, VM'de açılış diski. Yalnız büyür. Container'ın dosya sistemi de büyür; VM'in içindeki bölüm kendiliğinden büyümez.
 
 ## Yeni VM: `proxmox_vm_spec`
 
@@ -73,4 +81,4 @@ Yalnız `keylab-vm` etiketli, **kapalı** VM silinir (`qm destroy --purge`): dis
 - Yeni VM yalnız Ubuntu Server amd64, UEFI, tek disk, DHCP; kümede açılmaz.
 - Ayar ISO'su `vm_finish` koşana kadar depoda durur ve parola özetini içerir (yalnız root okur).
 - `keylab-vm` etiketli bir VM Proxmox'ta kopyalanırsa kopya da KeyLab'ın sayılır.
-- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, snapshot, yedek ve tek bölümlü kurulum henüz yalnız sahte komutlarla.
+- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, boyut, snapshot, yedek ve tek bölümlü kurulum henüz yalnız sahte komutlarla.

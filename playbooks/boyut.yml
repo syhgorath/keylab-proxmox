@@ -1,0 +1,17 @@
+# Tek konuğun işlemcisini, belleğini ya da diskini değiştirir; sonra yeniden okur.
+- name: Change the size
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Change the size
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: boyut
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.resize"
