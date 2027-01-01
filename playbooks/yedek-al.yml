@@ -1,0 +1,17 @@
+# Tek konuğun yedeğini seçilen depoya alır; eski yedeklere dokunmaz; sonra yeniden okur.
+- name: Back up the guest
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Back up the guest
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: yedekal
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.backup"

@@ -11,6 +11,8 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `cores`, `memory` | sunucunun çekirdek sayısı, belleği (GB) |
 | `next` | boş ilk konuk numarası |
 | `stores[]` | VM diski tutabilen etkin depolar: `name`, `free`, `total` (GB) |
+| `ctStores[]`, `backupStores[]` | container diski ve yedek tutabilen depolar, `stores[]` biçiminde |
+| `backups[]` | yedekler, yeniden eskiye: `vol` (Proxmox'taki adı), `kind`, `guest` (numara), `time` (Unix sn), `size` (MB), `note` (ilk satır), `protected` |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
@@ -51,6 +53,17 @@ Sıra: istek denetlenir (bir şey yazılmaz) → parola terminalde iki kez sorul
 
 Deponun snapshot desteklemesi gerekir (LVM-thin, ZFS, qcow2 destekler). ZFS'te yalnız en yeni snapshot'a dönülür. Snapshot yedek değildir: konukla aynı depoda durur.
 
+## Yedek: `proxmox_backup`, `proxmox_store`
+
+`proxmox_backup`, `backups[].vol` değeridir; motor onu sunucudaki listede bulamazsa durur. Dosya yedekleri ve Proxmox Backup Server yedekleri tanınır.
+
+- `backup`: `vzdump --mode snapshot --compress zstd --remove 0`. Konuk kapatılmaz; deponun saklama kuralı uygulanmaz, yani eski yedek silinmez. Container'ın deposu snapshot desteklemiyorsa Proxmox onu kısa süre duraklatır. Proxmox'ta bildirim ayarlıysa gönderilir.
+- `backup_restore`: yedeğin eski numarası boşsa o numarayla ve aynı ağ adresiyle (MAC) açılır. Doluysa yeni numara ve yeni MAC verilir; adı da kullanılıyorsa sonuna numara eklenir. Diskler `proxmox_store` deposunda açılır, konuk başlatılmaz.
+- `backup_overwrite`: yalnız yedeğin alındığı, **kapalı** konuğun üstüne yazar; diskleri ve snapshot'ları gider. Ek diski ya da bağlı klasörü (`mp0`…) olan container reddedilir, çünkü Proxmox onları da siler.
+- `backup_delete`: `pvesm free`. Korumalı yedek silinmez.
+
+Yedek ve geri yükleme SSH bağlantısı açıkken sürer (en çok 12 saat); bağlantı koparsa iş yarıda kalabilir.
+
 ## Silme: `delete`
 
 Yalnız `keylab-vm` etiketli, **kapalı** VM silinir (`qm destroy --purge`): diskleri ve snapshot'ları gider, alınmış yedeklere dokunulmaz. Proxmox'ta korumalı işaretlenen VM silinmez. Container silinmez.
@@ -60,4 +73,4 @@ Yalnız `keylab-vm` etiketli, **kapalı** VM silinir (`qm destroy --purge`): dis
 - Yeni VM yalnız Ubuntu Server amd64, UEFI, tek disk, DHCP; kümede açılmaz.
 - Ayar ISO'su `vm_finish` koşana kadar depoda durur ve parola özetini içerir (yalnız root okur).
 - `keylab-vm` etiketli bir VM Proxmox'ta kopyalanırsa kopya da KeyLab'ın sayılır.
-- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, snapshot ve tek bölümlü kurulum henüz yalnız sahte komutlarla.
+- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, snapshot, yedek ve tek bölümlü kurulum henüz yalnız sahte komutlarla.

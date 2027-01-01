@@ -12,5 +12,6 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **Liste (`status`):** Proxmox'taki sanal makineler ve container'lar; durumları, işlemci, bellek, disk, çalışma süresi. Hiçbir şeyi değiştirmez.
 - **Güç (`power`):** VM ya da container'ı başlatma, kapatma, yeniden başlatma, zorla durdurma.
 - **Snapshot (`snapshot`, `snapshot_rollback`, `snapshot_delete`):** VM ve container'da snapshot alma, geri dönme, silme. Çalışan konuk geri dönüşten sonra yeniden başlatılır. Geri dönme, sunucu adı yazılarak onaylanır.
+- **Yedek (`backup`, `backup_restore`, `backup_overwrite`, `backup_delete`):** VM ve container yedeği alma; yedeği ayrı bir konuk olarak açma ya da alındığı konuğun üstüne yazma; yedek silme. Üstüne yazma ve silme, sunucu adı yazılarak onaylanır.
 - **Yeni VM (`vm_create`, `vm_finish`):** Ubuntu Server'ı otomatik kurar. Diskte ayrı bölümler ya da küçük diskler için tek bölüm seçilir; en küçük disk sınırı yoktur.
 - **Silme (`delete`):** yalnız KeyLab'ın açtığı, kapalı VM'i diskleriyle birlikte siler; sunucu adı yazılarak onaylanır.

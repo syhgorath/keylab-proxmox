@@ -39,7 +39,7 @@ dogrula() { # commit'lenmemiş değişiklikler dahil: geçici bir index'ten arş
 echo "::step::proxmox $KIP testi: gruplar paralel koşuyor"
 basla "tutarlılık" python3 -I scripts/check-consistency.py
 basla "KeyLab doğrulayıcısı" dogrula
-basla "motor" python3 -I test/test_motor.py
+for t in motor playbook; do basla "$t" python3 -I test/test_motor.py "$t"; done
 if command -v shellcheck >/dev/null; then basla "betikler (shellcheck)" betik; else echo "::step::shellcheck kurulu değil: ATLANDI"; fi
 if [ "$KIP" = full ]; then
     basla "playbook sözdizimi" sozdizimi

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proxmox motoru: okuma, güç, açma, tamamlama, snapshot, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+"""Proxmox motoru: okuma, güç, açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
 import json
 import os
 import pty
@@ -18,6 +18,7 @@ import lib  # noqa: E402
 from lib import check_eq as check  # noqa: E402
 
 SCRIPT = (ROOT / "roles/proxmox_motor/files/motor.py").read_text(encoding="utf-8")
+KISIM = (sys.argv[1:] or [""])[0]                       # motor | playbook; verilmezse ikisi de
 PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " + "A" * 68
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, shlex, shutil, sys
@@ -34,6 +35,7 @@ if me == "openssl":
     open(b + "/openssl", "w").write(sys.stdin.read()); bit("$6$tuz$ozetozet")
 if me == "genisoimage":
     shutil.copytree(a[-1], b + "/icerik", dirs_exist_ok=True); open(a[a.index("-o") + 1], "w").write("ISO"); bit()
+if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
 if me == "pvesh":
     p = a[1]
@@ -41,17 +43,26 @@ if me == "pvesh":
         if "--vmid" in a: bit(rc=2 if a[a.index("--vmid") + 1] in {**V, **C} else 0)
         bit(105)
     if p.endswith("/storage"): bit(s["depo"])
+    if p.endswith("/content") and a[-3] == "backup": bit([y for y in s.get("yedek", []) if y["volid"].startswith(p.split("/")[4] + ":")])
     if p.endswith("/content"): bit([{"volid": i} for i in s["iso"] if i.startswith(p.split("/")[4] + ":")])
     if p.endswith("/network"): bit([{"iface": i} for i in s["ag"]])
     if p.endswith(("/qemu", "/lxc")):
         k = V if p.endswith("/qemu") else C
         bit([{"vmid": int(n) if k is V else n, "name": v.get("name", ""), "tags": v.get("tags", ""), "status": v["status"], "cpus": 2, "maxmem": 4 * 1024 ** 3, "mem": 1024 ** 3, "maxdisk": 80 * 1024 ** 3, "uptime": 90,
               **({"template": 1} if v.get("template") else {})} for n, v in k.items()])
-    if p.endswith("/config"): bit({k: x for k, x in V[p.split("/")[4]].items() if k not in ("status", "kurulu")})
+    if p.endswith("/config"): bit({k: x for k, x in {**V, **C}[p.split("/")[4]].items() if k not in ("status", "kurulu")})
 if me in ("qm", "pct") and a[0] in ("start", "stop", "shutdown", "reboot", "destroy"):
     k = V if me == "qm" else C
     if a[0] == "destroy": del k[a[1]]; bit()
     k[a[1]]["status"] = "running" if a[0] in ("start", "reboot") else "stopped"; bit()
+if me == "vzdump":
+    if s.get("dump"): sys.stderr.write(s["dump"]); bit(rc=255)
+    bit()
+if me == "qmrestore" or a[0] == "restore":
+    k, n, y = (V, a[1], a[0]) if me == "qmrestore" else (C, a[1], a[2])
+    if n in k and "--force" not in a: ol("dolu")
+    k[n] = {**k.get(n, {"name": s["yedekadi"]}), "status": "stopped", "kaynak": y}; bit()
+if me == "pct" and a[0] == "set": C[a[1]]["name"] = a[3]; bit()
 if me in ("qm", "pct") and a[0] in ("snapshot", "rollback", "delsnapshot"):
     if s.get("snaphata"): ol(s["snaphata"])
     bit()
@@ -72,6 +83,8 @@ ol("beklenmeyen: " + me + " " + shlex.join(a))
 SPEC = "no=105 ad=web1 kullanici=ayse tur=docker cekirdek=2 bellek=4 disk=80 depo=local-lvm iso=local:iso/ubuntu-26.04-live-server-amd64.iso ag=vmbr0 duzen=lvm root=20 var=35 log=5 audit=3 vartmp=2 home=5 swap=2"
 TEK = SPEC.split(" duzen=")[0].replace("disk=80", "disk=4").replace("bellek=4", "bellek=1") + " duzen=tek"
 GIB = 1024 ** 3
+Y101, Y102, Y777 = ("local:backup/vzdump-%s-2026_12_31-01_02_03.%s.zst" % x for x in (("qemu-101", "vma"), ("lxc-102", "tar"), ("lxc-777", "tar")))
+PBS = "local:backup/vm/101/2026-12-31T01:02:03Z"
 
 
 def lsblk(**x):
@@ -83,7 +96,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
     for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
-    for n in ("pvesh", "pvesm", "qm", "pct", "genisoimage", "openssl"):
+    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "genisoimage", "openssl"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
@@ -99,12 +112,14 @@ with tempfile.TemporaryDirectory() as tmp:
         (b / "cagri").write_text("")
         s = {"vm": {"101": {"status": "running", "name": "eski", "tags": "x"}, "900": {"status": "stopped", "name": "kalip", "template": 1}},
              "ct": {"102": {"status": "stopped", "name": "dns", "tags": "keylab-vm"}},
-             "depo": [{"storage": "local", "active": 1, "content": "iso,vztmpl", "avail": 9 * GIB, "total": 20 * GIB}, {"storage": "local-lvm", "active": 1, "content": "images,rootdir", "avail": 200 * GIB, "total": 300 * GIB},
+             "depo": [{"storage": "local", "active": 1, "content": "iso,vztmpl,backup", "avail": 9 * GIB, "total": 20 * GIB}, {"storage": "local-lvm", "active": 1, "content": "images,rootdir", "avail": 200 * GIB, "total": 300 * GIB},
                       {"storage": "nfs", "active": 0, "content": "images,iso", "avail": 900 * GIB, "total": 900 * GIB}],
              "iso": ["local:iso/ubuntu-26.04-live-server-amd64.iso", "local:iso/debian-13.iso", "local:iso/ubuntu-26.04-desktop-amd64.iso"], "ag": ["vmbr0"], "bozuk": [],
              "ip": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4"}]}, {"name": "docker0", "ip-addresses": [{"ip-address": "172.17.0.1", "ip-address-type": "ipv4"}]},
                     {"name": "ens18", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "ipv6"}, {"ip-address": "192.0.2.7", "ip-address-type": "ipv4"}]}],
              "icerde": {"lsblk": lsblk(), "sshd": "port 22\npasswordauthentication no\n", "systemctl": "", "cat": "ssh-ed25519 " + "A" * 68 + " root@web1\n"}}
+        s["yedekadi"], s["yedek"] = "eski", [{"volid": Y101, "ctime": 100, "size": 3 * GIB, "notes": "eski\nx"}, {"volid": Y102, "ctime": 300, "size": 5, "protected": 1}, {"volid": Y777, "ctime": 200}, {"volid": PBS, "ctime": 50, "notes": "pbs"},
+                                              {"volid": "local:backup/../x.vma.zst"}, {"volid": "local:backup/vzdump-openvz-9-2020_01_01-00_00_00.tar"}]
         s.update(kw)
         (b / "durum").write_text(json.dumps(s))
 
@@ -120,87 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot)", c)] + [str(f.name) for f in (b / "iso").iterdir()]
-
-    print("-- okuma")
-    setup()
-    rc, out, err = run("oku")
-    o = json.loads(out)
-    check("okuma çalışır, şema sürümü yazılır", (0, 1, ""), (rc, o["schema"], err))
-    check("etkin olmayan depo ve Ubuntu Server olmayan ISO listelenmez", ([{"name": "local-lvm", "free": 200, "total": 300}], ["local:iso/ubuntu-26.04-live-server-amd64.iso"], ["vmbr0"]), (o["stores"], o["isos"], o["bridges"]))
-    check("sınırlar ve sıradaki numara", (True, False, 4, 15, "105"), (o["kvm"], o["cluster"], o["cores"], o["memory"], o["next"]))
-    check("kalıp listelenmez; VM ve CT birlikte, kaynaklarıyla", [("vm", "101", "eski", True, 2, 4096, 1024, 80, 90), ("ct", "102", "dns", False, 2, 4096, 0, 80, 90)],
-          [(g["kind"], g["id"], g["name"], g["running"], g["cores"], g["memory"], g["memoryUsed"], g["disk"], g["uptime"]) for g in o["guests"]])
-    check("KeyLab'ın açmadığı konuk (etiketi taşısa da CT) bizim sayılmaz", [(False, ""), (False, "")], [(g["mine"], g["stage"]) for g in o["guests"]])
-    check("okuma hiçbir şey değiştirmez", [], degistirdi())
-
-    print("-- açma")
-    setup()
-    rc, out, err = run("denetle")
-    check("denetim yalnız gösterir", (0, True, []), (rc, "/var 35" in out and "boş 5" in out, degistirdi()))
-    rc, out, err = run("kur")
-    v = state()["vm"].get("105", {})
-    check("VM açılır ve başlar", (0, "running", "web1", "keylab-vm", "4096", "local-lvm:80,discard=on,iothread=1", "local:iso/keylab-ayar-105.iso,media=cdrom", "order=scsi0;ide2"),
-          (rc, v.get("status"), v.get("name"), v.get("tags"), v.get("memory"), v.get("scsi0"), v.get("ide3"), v.get("boot")))
-    check("ayar ISO'su yalnız root'a açık", 0o600, (b / "iso/keylab-ayar-105.iso").stat().st_mode & 0o777)
-    check("geçici klasör silinir", [], [p.name for p in b.glob("keylab-vm.*")])
-    check("parola yalnız openssl'in stdin'inde", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), PAROLA in calls(), PAROLA in out + err))
-    check("parola özeti komut satırında ve çıktıda yok", (False, False), (OZET in calls(), OZET in out + err))
-    ud = (b / "icerik/user-data").read_text()
-    ai = lib.yaml.safe_load(ud)["autoinstall"]
-    check("ayar dosyası", ("#cloud-config", {"hostname": "web1", "username": "ayse", "password": OZET}, {"install-server": True, "allow-pw": False, "authorized-keys": [PUB]}, "poweroff", {"size": 0}),
-          (ud.split("\n")[0], ai["identity"], ai["ssh"], ai["shutdown"], ai["storage"]["swap"]))
-    c = ai["storage"]["config"]
-    lv = {x["name"]: x["size"] for x in c if x["type"] == "lvm_partition"}
-    check("LVM boyutları istekle aynı", {"root": "20G", "var": "35G", "log": "5G", "audit": "3G", "vartmp": "2G", "home": "5G", "swap": "2G"}, lv)
-    yollar = [x["path"] for x in c if x["type"] == "mount"]
-    check("üst dizin önce bağlanır", True, all(yollar.index(u) < i for i, y in enumerate(yollar) for u in yollar if y and u and u != y and y.startswith(u.rstrip("/") + "/")))
-    ids = set()
-    for x in c:                                                                     # her başvuru önceden tanımlı
-        for k in ("device", "volume", "volgroup"):
-            if k in x:
-                check(f"başvuru {x['id']}", True, x[k] in ids)
-        ids.add(x["id"])
-    check("ikinci deneme dolu numarada durur", (1, True), (run("kur")[0], "dolu" in run("kur", istek=SPEC.replace("ad=web1", "ad=web2"))[2]))
-
-    setup()
-    rc, out, err = run("kur", istek=TEK)
-    ud = (b / "icerik/user-data").read_text() if rc == 0 else "autoinstall: {storage: {config: []}}"
-    c = lib.yaml.safe_load(ud)["autoinstall"]["storage"]["config"]
-    check("4 GB diskte tek bölüm: LVM ve swap yok", (0, ["512M", -1], ["/", "/boot/efi"], False, "local-lvm:4,discard=on,iothread=1"),
-          (rc, [x["size"] for x in c if x["type"] == "partition"], [x["path"] for x in c if x["type"] == "mount"], any("lvm" in x["type"] for x in c), state()["vm"].get("105", {}).get("scsi0")) if rc == 0 else (rc, err))
-    setup()
-    check("küçük diskte elle küçültülen bölümler kabul edilir", 0, run("kur", istek="no=105 ad=web1 kullanici=ayse tur=docker cekirdek=2 bellek=4 disk=12 depo=local-lvm iso=local:iso/ubuntu-26.04-live-server-amd64.iso ag=vmbr0 duzen=lvm root=2 var=1 log=1 audit=1 vartmp=1 home=1 swap=1")[0])
-
-    print("-- reddedilenler (hiçbir şey yazılmaz)")
-    S = SPEC.replace
-    for ad, kw, st, bekle in [
-        ("eksik alan", {"istek": S("tur=docker ", "")}, {}, "eksik"), ("bilinmeyen alan", {"istek": SPEC + " x=1"}, {}, "anlaşılamadı"), ("yinelenen alan", {"istek": SPEC + " no=106"}, {}, "anlaşılamadı"),
-        ("kötü ad", {"istek": S("web1", "Web_1")}, {}, "VM adı"), ("ad seçenek olamaz", {"istek": S("web1", "--x")}, {}, "VM adı"), ("root", {"istek": S("ayse", "root")}, {}, "kullanıcı adı"), ("ISO yolu", {"istek": S("local:iso/", "local:iso/../")}, {}, "geçersiz"),
-        ("depo enjeksiyonu", {"istek": S("local-lvm", "local-lvm,x")}, {}, "geçersiz"), ("bilinmeyen düzen", {"istek": TEK.replace("duzen=tek", "duzen=x")}, {}, "Düzen"), ("tek düzende bölüm", {"istek": TEK + " root=2"}, {}, "anlaşılamadı"), ("sıfır", {"istek": S("home=5", "home=0")}, {}, "pozitif"), ("taşan bölümler", {"istek": S("var=35", "var=40")}, {}, "sığmıyor"),
-        ("fazla bellek", {"istek": S("bellek=4", "bellek=64")}, {}, "15 GB"), ("fazla çekirdek", {"istek": S("cekirdek=2", "cekirdek=5")}, {}, "4 işlemci"),
-        ("özel anahtar", {"anahtar": "-----BEGIN OPENSSH " + "PRIVATE KEY-----"}, {}, "geçersiz"), ("açıklamalı anahtar", {"anahtar": PUB + " ayse@pc"}, {}, "geçersiz"), ("iki satır anahtar", {"anahtar": PUB + "\n" + PUB}, {}, "geçersiz"),
-        ("kısa parola", {"parola": "kisa"}, {}, "12 karakter"), ("boş parola", {"parola": ""}, {}, "12 karakter"), ("satır sonlu parola", {"parola": "a" * 12 + "\nb"}, {}, "Parola"),
-        ("var olan ad", {"istek": S("web1", "eski")}, {}, "zaten var"), ("dolu numara", {"istek": S("no=105", "no=101")}, {}, "dolu"), ("olmayan ISO", {}, {"iso": []}, "bulunamadı"), ("olmayan köprü", {}, {"ag": []}, "köprüsü yok"),
-        ("bozuk pvesh", {}, {"bozuk": ["pvesh"]}, "bozuldu"), ("openssl", {}, {"bozuk": ["openssl"]}, "özeti üretilemedi"), ("genisoimage", {}, {"bozuk": ["genisoimage"]}, "üretilemedi"),
-    ]:
-        setup(**st)
-        rc, out, err = run("kur", **kw)
-        check(ad, (1, True, []), (rc, bekle in err and "Traceback" not in err, degistirdi()))
-    for ad, hazirla, bekle in [("KVM yok", lambda: (b / "dev/kvm").unlink(), "sanallaştırması"), ("küme", (b / "etc/pve/corosync.conf").touch, "kümenin"), ("ayar ISO'su var", lambda: (b / "iso/keylab-ayar-105.iso").write_text("eski"), "üstüne yazılmadı")]:
-        setup()
-        hazirla()
-        rc, out, err = run("kur")
-        check(ad, (1, True, False), (rc, bekle in err, "qm create" in calls()))
-    check("var olan ayar ISO'su korunur", "eski", (b / "iso/keylab-ayar-105.iso").read_text())
-    setup(bozuk=["qm create"])
-    rc, out, err = run("kur")
-    check("VM açılamazsa ayar ISO'su kalmaz", (1, True, []), (rc, "bozuldu" in err, [f.name for f in (b / "iso").iterdir()]))
-    setup(bozuk=["qm start"])
-    rc, out, err = run("kur")
-    check("başlamazsa söylenir, VM silinmez", (1, True, True), (rc, "başlatılamadı" in err, "105" in state()["vm"]))
-
-    print("-- tamamlama")
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -211,153 +146,284 @@ with tempfile.TemporaryDirectory() as tmp:
         degis(**s)
         (b / "cagri").write_text("")
 
-    vm = lambda: next(g for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105")  # noqa: E731
-    kurulu()
-    check("kapalı ve ayar ISO'su takılı: tamamlanacak", ("web1", "ayse", False, True, "finish", "", "", []), [vm()[k] for k in ("name", "user", "running", "mine", "stage", "ip", "hostKey", "checks")] and tuple(vm()[k] for k in ("name", "user", "running", "mine", "stage", "ip", "hostKey", "checks")))
-    rc, out, err = run("bitir")
-    v = state()["vm"]["105"]
-    check("açılır, ISO'lar çıkar, ayar ISO'su silinir", (0, "running", "none,media=cdrom", "none,media=cdrom", []), (rc, v["status"], v["ide2"], v["ide3"], [f.name for f in (b / "iso").iterdir()]))
-    r = vm()
-    check("hazır: docker0 değil gerçek adres", (True, "ready", "192.0.2.7"), (r["running"], r["stage"], r["ip"]))
-    check("parmak izi ve kontroller", (True, [("partitions", "ok"), ("ssh_password", "ok"), ("services", "ok")]), (r["key"] == r["hostKey"] and len(r["key"]) == 50, [(x["id"], x["result"]) for x in r["checks"]]))
-    check("ikinci kez zararsız", (0, False), (run("bitir")[0], "qm set" in calls().split("qm agent")[-1]))
-    degis(icerde={"lsblk": lsblk(**{"/var": 30}), "sshd": "passwordauthentication yes\n", "systemctl": "x.service loaded failed\n"})
-    check("sorunlar görünür", [("partitions", "problem", "/var"), ("ssh_password", "problem", ""), ("services", "problem", "x.service")], [(x["id"], x["result"], x["text"]) for x in vm()["checks"]])
-    degis(icerde={})
-    check("okunamayan sorun sayılmaz", ["unreadable"] * 3, [x["result"] for x in vm()["checks"]])
-
-    kurulu(vmx={"kurulu": False, "status": "running"})
-    rc, out, err = run("bitir")
-    check("kurulum sürerken dokunulmaz", (1, True, False, True), (rc, "sürüyor" in err, "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
-    check("sürerken aşama", "installing", vm()["stage"])
-    kurulu(vmx={"kurulu": False})
-    rc, out, err = run("bitir")
-    check("yanıt yoksa ISO'lar yerinde kalır", (1, True, False, True), (rc, "yanıt vermedi" in err, "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
-    kurulu({"lsblk": 'SIZE="99" MOUNTPOINT="/target/var/log/audit"\n'})
-    check("canlı kurulum ortamı kurulmuş sayılmaz", (1, False), (run("bitir")[0], "qm set" in calls()))
-    kurulu()
-    for k, kotu in (("vm 101 eski", "KeyLab'ın açtığı"), ("ct 102 dns", "KeyLab'ın açtığı"), ("vm 105 baska", "adı artık"), ("vm 1; id", "anlaşılamadı"), ("", "anlaşılamadı")):
-        rc, out, err = run("bitir", konuk=k)
-        check(f"başka konuğa dokunulmaz: {k!r}", (1, True, False), (rc, kotu in err, bool(re.search("^(qm|pct) (set|start)", calls(), re.M))))
-    setup()
-    run("kur", istek=TEK)
-    s = state()
-    s["vm"]["105"].update({"status": "stopped", "kurulu": True})
-    s["icerde"]["lsblk"] = 'SIZE="%d" MOUNTPOINT="/boot/efi"\nSIZE="%d" MOUNTPOINT="/"\n' % (GIB // 2, 7 * GIB // 2)
-    degis(**s)
-    check("tek bölümlü VM tamamlanır ve bölümleri tamam görünür", (0, "ok"), (run("bitir")[0], vm()["checks"][0]["result"] if vm()["checks"] else None))
-    kurulu(vmx={"ide3": "local:iso/baska.iso,media=cdrom"})
-    check("başka ISO çıkarılmaz, silinmez", (0, False, True), (run("bitir")[0], "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
-
-    print("-- güç")
-    for tur, no, ad, komut in (("vm", "101", "eski", "qm"), ("ct", "102", "dns", "pct")):
-        for is_, once, sonra, arg in (("start", "stopped", "running", ""), ("shutdown", "running", "stopped", " --timeout 120"), ("reboot", "running", "running", " --timeout 120"), ("stop", "running", "stopped", "")):
-            setup()
-            s = state()
-            s[tur][no]["status"] = once
-            degis(**s)
-            rc, out, err = run("guc", konuk=f"{tur} {no} {ad}", guc=is_)
-            check(f"{komut} {is_}", (0, sonra, [f"{komut} {is_} {no}{arg}"]), (rc, state()[tur][no]["status"], degistirdi()))
-    setup()
-    check("zaten çalışan yeniden başlatılmaz", (0, True, []), (lambda x: (x[0], "zaten çalışıyor" in x[1], degistirdi()))(run("guc", konuk="vm 101 eski", guc="start")))
-    check("kapalı konuk durdurulmaz", (0, True, []), (lambda x: (x[0], "zaten kapalı" in x[1], degistirdi()))(run("guc", konuk="ct 102 dns", guc="stop")))
-    for k, g, kotu in (("vm 101 yeni", "stop", "adı artık eski"), ("vm 101", "stop", "adı artık"), ("vm 102 dns", "start", "konuk yok"), ("vm 900 kalip", "start", "konuk yok"), ("kvm 101 eski", "stop", "anlaşılamadı"), ("vm 101;id eski", "stop", "anlaşılamadı"),
-                       ("vm 101 eski", "destroy", "Güç işlemi"), ("vm 101 eski", "", "Güç işlemi")):
-        rc, out, err = run("guc", konuk=k, guc=g)
-        check(f"güç reddi: {k!r} {g!r}", (1, True, []), (rc, kotu in err, degistirdi()))
-    setup(bozuk=["qm shutdown", "qm stop"])
-    check("kapanmayan VM'de zorla durdurma önerilir", (1, True), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="shutdown")))
-    check("zorla durdurma hatasında önerilmez", (1, False), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="stop")))
-
-    print("-- snapshot")
     conf = "#aciklama [sahte]\ncores: 2\nparent: son\n\n[PENDING]\ncores: 4\n\n[ilk]\n#snaptime: 9\ncores: 2\nsnaptime: 100\n\n[son]\nparent: ilk\nsnaptime: 200\nvmstate: local-lvm:vm-101-state-son\n\n[yarim]\nsnapstate: delete\nsnaptime: 150\n\n[vzdump]\nsnaptime: 300\n\n[special:cloudinit]\nsnaptime: 400\n"
     (b / "etc/pve/qemu-server/101.conf").write_text(conf)
     (b / "etc/pve/lxc/102.conf").write_text("arch: amd64\n\n[temiz]\nsnaptime: 50\n")
-    setup()
-    o = {g["id"]: g["snapshots"] for g in json.loads(run("oku")[1])["guests"]}
-    check("snapshot'lar yeniden eskiye; Proxmox'un kendi bölümleri listelenmez", [("son", 200, True, True), ("yarim", 150, False, False), ("ilk", 100, False, True)], [(s["name"], s["time"], s["ram"], s["ready"]) for s in o["101"]])
-    check("CT'de de", [{"name": "temiz", "time": 50, "ram": False, "ready": True}], o["102"])
-    for ad, is_, k, snap, komut in (("alma", "al", "vm 101 eski", "yeni-1", "qm snapshot 101 yeni-1"), ("çalışan konuk dönüşten sonra başlatılır", "don", "vm 101 eski", "ilk", "qm rollback 101 ilk --start 1"), ("yarım kalan silinebilir", "snapsil", "vm 101 eski", "yarim", "qm delsnapshot 101 yarim"),
-                                   ("CT alma", "al", "ct 102 dns", "x_2", "pct snapshot 102 x_2"), ("kapalı CT kapalı kalır", "don", "ct 102 dns", "temiz", "pct rollback 102 temiz"), ("CT silme", "snapsil", "ct 102 dns", "temiz", "pct delsnapshot 102 temiz")):
+
+    if KISIM != "playbook":
+        print("-- okuma")
         setup()
-        rc, out, err = run(is_, konuk=k, snapshot=snap)
-        check(ad, (0, True, [komut]), (rc, snap in out, degistirdi()))
-    for is_, k, snap, kotu in (("al", "vm 101 eski", "ilk", "zaten var"), ("don", "vm 101 eski", "yok", "snapshot yok"), ("snapsil", "vm 101 eski", "temiz", "snapshot yok"), ("don", "vm 101 eski", "yarim", "yarım kalmış"), ("al", "vm 101 baska", "yeni", "adı artık"),
-                               *[("al", "vm 101 eski", x, "Snapshot adı") for x in ("", "a", "1a", "--start", "a b", "a;id", "a" * 41, "ad\n", "Current", "vzdump", "PENDING")], ("don", "vm 101 eski", "--start", "Snapshot adı")):
+        rc, out, err = run("oku")
+        o = json.loads(out)
+        check("okuma çalışır, şema sürümü yazılır", (0, 1, ""), (rc, o["schema"], err))
+        check("etkin olmayan depo ve Ubuntu Server olmayan ISO listelenmez", ([{"name": "local-lvm", "free": 200, "total": 300}], ["local:iso/ubuntu-26.04-live-server-amd64.iso"], ["vmbr0"]), (o["stores"], o["isos"], o["bridges"]))
+        check("sınırlar ve sıradaki numara", (True, False, 4, 15, "105"), (o["kvm"], o["cluster"], o["cores"], o["memory"], o["next"]))
+        check("kalıp listelenmez; VM ve CT birlikte, kaynaklarıyla", [("vm", "101", "eski", True, 2, 4096, 1024, 80, 90), ("ct", "102", "dns", False, 2, 4096, 0, 80, 90)],
+              [(g["kind"], g["id"], g["name"], g["running"], g["cores"], g["memory"], g["memoryUsed"], g["disk"], g["uptime"]) for g in o["guests"]])
+        check("KeyLab'ın açmadığı konuk (etiketi taşısa da CT) bizim sayılmaz", [(False, ""), (False, "")], [(g["mine"], g["stage"]) for g in o["guests"]])
+        check("okuma hiçbir şey değiştirmez", [], degistirdi())
+
+        print("-- açma")
         setup()
-        rc, out, err = run(is_, konuk=k, snapshot=snap)
-        check(f"snapshot reddi: {is_} {snap!r}", (1, True, []), (rc, kotu in err and "Traceback" not in err, degistirdi()))
-    for hata, is_, bekle in (("snapshot feature is not available", "al", "depo snapshot desteklemiyor"), ("can't rollback, 'ilk' is not most recent snapshot on 'x'", "don", "yalnız en yeni"), ("VM is locked (backup)", "al", "locked (backup)")):
-        setup(snaphata=hata)
-        rc, out, err = run(is_, konuk="vm 101 eski", snapshot="yeni" if is_ == "al" else "ilk")
-        check(f"Proxmox'un nedeni görünür: {hata}", (1, True), (rc, bekle in err))
-    setup()
-    run("kur")
-    check("kurulumu bitmemiş VM'de alınmaz", (1, True, False), (lambda x: (x[0], "kurulumu tamamlayın" in x[2], "qm snapshot" in calls()))(run("al", snapshot="yeni")))
+        rc, out, err = run("denetle")
+        check("denetim yalnız gösterir", (0, True, []), (rc, "/var 35" in out and "boş 5" in out, degistirdi()))
+        rc, out, err = run("kur")
+        v = state()["vm"].get("105", {})
+        check("VM açılır ve başlar", (0, "running", "web1", "keylab-vm", "4096", "local-lvm:80,discard=on,iothread=1", "local:iso/keylab-ayar-105.iso,media=cdrom", "order=scsi0;ide2"),
+              (rc, v.get("status"), v.get("name"), v.get("tags"), v.get("memory"), v.get("scsi0"), v.get("ide3"), v.get("boot")))
+        check("ayar ISO'su yalnız root'a açık", 0o600, (b / "iso/keylab-ayar-105.iso").stat().st_mode & 0o777)
+        check("geçici klasör silinir", [], [p.name for p in b.glob("keylab-vm.*")])
+        check("parola yalnız openssl'in stdin'inde", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), PAROLA in calls(), PAROLA in out + err))
+        check("parola özeti komut satırında ve çıktıda yok", (False, False), (OZET in calls(), OZET in out + err))
+        ud = (b / "icerik/user-data").read_text()
+        ai = lib.yaml.safe_load(ud)["autoinstall"]
+        check("ayar dosyası", ("#cloud-config", {"hostname": "web1", "username": "ayse", "password": OZET}, {"install-server": True, "allow-pw": False, "authorized-keys": [PUB]}, "poweroff", {"size": 0}),
+              (ud.split("\n")[0], ai["identity"], ai["ssh"], ai["shutdown"], ai["storage"]["swap"]))
+        c = ai["storage"]["config"]
+        lv = {x["name"]: x["size"] for x in c if x["type"] == "lvm_partition"}
+        check("LVM boyutları istekle aynı", {"root": "20G", "var": "35G", "log": "5G", "audit": "3G", "vartmp": "2G", "home": "5G", "swap": "2G"}, lv)
+        yollar = [x["path"] for x in c if x["type"] == "mount"]
+        check("üst dizin önce bağlanır", True, all(yollar.index(u) < i for i, y in enumerate(yollar) for u in yollar if y and u and u != y and y.startswith(u.rstrip("/") + "/")))
+        ids = set()
+        for x in c:                                                                     # her başvuru önceden tanımlı
+            for k in ("device", "volume", "volgroup"):
+                if k in x:
+                    check(f"başvuru {x['id']}", True, x[k] in ids)
+            ids.add(x["id"])
+        check("ikinci deneme dolu numarada durur", (1, True), (run("kur")[0], "dolu" in run("kur", istek=SPEC.replace("ad=web1", "ad=web2"))[2]))
 
-    print("-- silme")
-    kurulu()
-    (b / "iso/baska.iso").write_text("x")
-    rc, out, err = run("sil")
-    check("kapalı VM ve ayar ISO'su silinir, başkası kalır", (0, ["101", "900"], ["baska.iso"], True), (rc, sorted(state()["vm"]), [f.name for f in (b / "iso").iterdir()], "qm destroy 105 --purge 1" in calls()))
-    for ad, k, hazirla, kotu in (("KeyLab'ın açmadığı", "vm 101 eski", None, "buradan silinmez"), ("CT", "ct 102 dns", None, "buradan silinmez"), ("adı değişen", "vm 105 eski", None, "adı artık"), ("açık", "vm 105 web1", "running", "açık"), ("olmayan", "vm 107 x", None, "konuk yok")):
-        kurulu(vmx={"status": hazirla or "stopped"})
-        rc, out, err = run("sil", konuk=k)
-        check(f"silme reddi: {ad}", (1, True, False, True), (rc, kotu in err, "destroy" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
-    kurulu(bozuk=[])
-    degis(bozuk=["qm destroy"])
-    rc, out, err = run("sil")
-    check("silinemeyen VM'in ayar ISO'su yerinde kalır", (1, True, True), (rc, "bozuldu" in err, (b / "iso/keylab-ayar-105.iso").exists()))
-    os.rename(b / "etc/pve", b / "etc/yok")
-    setup_disi = run("oku")
-    os.rename(b / "etc/yok", b / "etc/pve")
-    check("Proxmox değilse durur", (1, True), (setup_disi[0], "Proxmox değil" in setup_disi[2]))
+        setup()
+        rc, out, err = run("kur", istek=TEK)
+        ud = (b / "icerik/user-data").read_text() if rc == 0 else "autoinstall: {storage: {config: []}}"
+        c = lib.yaml.safe_load(ud)["autoinstall"]["storage"]["config"]
+        check("4 GB diskte tek bölüm: LVM ve swap yok", (0, ["512M", -1], ["/", "/boot/efi"], False, "local-lvm:4,discard=on,iothread=1"),
+              (rc, [x["size"] for x in c if x["type"] == "partition"], [x["path"] for x in c if x["type"] == "mount"], any("lvm" in x["type"] for x in c), state()["vm"].get("105", {}).get("scsi0")) if rc == 0 else (rc, err))
+        setup()
+        check("küçük diskte elle küçültülen bölümler kabul edilir", 0, run("kur", istek="no=105 ad=web1 kullanici=ayse tur=docker cekirdek=2 bellek=4 disk=12 depo=local-lvm iso=local:iso/ubuntu-26.04-live-server-amd64.iso ag=vmbr0 duzen=lvm root=2 var=1 log=1 audit=1 vartmp=1 home=1 swap=1")[0])
 
-    gorev = next(t for t in lib.load("roles/proxmox_motor/tasks/main.yml") if "ansible.builtin.command" in t)
-    check("istek sunucunun günlüğüne de yazılmaz (no_log)", True, gorev.get("no_log"))
+        print("-- reddedilenler (hiçbir şey yazılmaz)")
+        S = SPEC.replace
+        for ad, kw, st, bekle in [
+            ("eksik alan", {"istek": S("tur=docker ", "")}, {}, "eksik"), ("bilinmeyen alan", {"istek": SPEC + " x=1"}, {}, "anlaşılamadı"), ("yinelenen alan", {"istek": SPEC + " no=106"}, {}, "anlaşılamadı"),
+            ("kötü ad", {"istek": S("web1", "Web_1")}, {}, "VM adı"), ("ad seçenek olamaz", {"istek": S("web1", "--x")}, {}, "VM adı"), ("root", {"istek": S("ayse", "root")}, {}, "kullanıcı adı"), ("ISO yolu", {"istek": S("local:iso/", "local:iso/../")}, {}, "geçersiz"),
+            ("depo enjeksiyonu", {"istek": S("local-lvm", "local-lvm,x")}, {}, "geçersiz"), ("bilinmeyen düzen", {"istek": TEK.replace("duzen=tek", "duzen=x")}, {}, "Düzen"), ("tek düzende bölüm", {"istek": TEK + " root=2"}, {}, "anlaşılamadı"), ("sıfır", {"istek": S("home=5", "home=0")}, {}, "pozitif"), ("taşan bölümler", {"istek": S("var=35", "var=40")}, {}, "sığmıyor"),
+            ("fazla bellek", {"istek": S("bellek=4", "bellek=64")}, {}, "15 GB"), ("fazla çekirdek", {"istek": S("cekirdek=2", "cekirdek=5")}, {}, "4 işlemci"),
+            ("özel anahtar", {"anahtar": "-----BEGIN OPENSSH " + "PRIVATE KEY-----"}, {}, "geçersiz"), ("açıklamalı anahtar", {"anahtar": PUB + " ayse@pc"}, {}, "geçersiz"), ("iki satır anahtar", {"anahtar": PUB + "\n" + PUB}, {}, "geçersiz"),
+            ("kısa parola", {"parola": "kisa"}, {}, "12 karakter"), ("boş parola", {"parola": ""}, {}, "12 karakter"), ("satır sonlu parola", {"parola": "a" * 12 + "\nb"}, {}, "Parola"),
+            ("var olan ad", {"istek": S("web1", "eski")}, {}, "zaten var"), ("dolu numara", {"istek": S("no=105", "no=101")}, {}, "dolu"), ("olmayan ISO", {}, {"iso": []}, "bulunamadı"), ("olmayan köprü", {}, {"ag": []}, "köprüsü yok"),
+            ("bozuk pvesh", {}, {"bozuk": ["pvesh"]}, "bozuldu"), ("openssl", {}, {"bozuk": ["openssl"]}, "özeti üretilemedi"), ("genisoimage", {}, {"bozuk": ["genisoimage"]}, "üretilemedi"),
+        ]:
+            setup(**st)
+            rc, out, err = run("kur", **kw)
+            check(ad, (1, True, []), (rc, bekle in err and "Traceback" not in err, degistirdi()))
+        for ad, hazirla, bekle in [("KVM yok", lambda: (b / "dev/kvm").unlink(), "sanallaştırması"), ("küme", (b / "etc/pve/corosync.conf").touch, "kümenin"), ("ayar ISO'su var", lambda: (b / "iso/keylab-ayar-105.iso").write_text("eski"), "üstüne yazılmadı")]:
+            setup()
+            hazirla()
+            rc, out, err = run("kur")
+            check(ad, (1, True, False), (rc, bekle in err, "qm create" in calls()))
+        check("var olan ayar ISO'su korunur", "eski", (b / "iso/keylab-ayar-105.iso").read_text())
+        setup(bozuk=["qm create"])
+        rc, out, err = run("kur")
+        check("VM açılamazsa ayar ISO'su kalmaz", (1, True, []), (rc, "bozuldu" in err, [f.name for f in (b / "iso").iterdir()]))
+        setup(bozuk=["qm start"])
+        rc, out, err = run("kur")
+        check("başlamazsa söylenir, VM silinmez", (1, True, True), (rc, "başlatılamadı" in err, "105" in state()["vm"]))
 
-    print("-- playbook (gerçek Ansible, sahte terminal)")
-    (b / "env.yml").write_text("all: {children: {proxmox: {hosts: {pve: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: '%s'}}}}}\n" % sys.executable)
+        print("-- tamamlama")
 
-    def oyna(ad, girdi, **vs):
-        """girdi: parola istemine yazılacak satırlar; dönüş (çıkış kodu, ekran)."""
-        (b / "vars.json").write_text(json.dumps({"proxmox_scan_dir": str(b / "tarama"), **vs}))
-        pid, fd = pty.fork()
-        if pid == 0:
-            os.chdir(ROOT)
-            os.environ.update({**env, "PATH": f"{b / 'bin'}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_LOCAL_TEMP": str(b / "at"), "ANSIBLE_REMOTE_TEMP": str(b / "rt"), "ANSIBLE_NOCOLOR": "1"})
-            os.execvp("ansible-playbook", ["ansible-playbook", "-vvv", "-i", str(b / "env.yml"), "-e", "@" + str(b / "vars.json"), "playbooks/" + ad])
-        ekran, girdi, son = "", list(girdi), time.monotonic() + 120
-        while time.monotonic() < son:
-            if select.select([fd], [], [], 0.5)[0]:
-                try:
-                    d = os.read(fd, 65536)
-                except OSError:
-                    break
-                if not d:
-                    break
-                ekran += d.decode("utf-8", "replace")
-                if girdi and ekran.count("görünmez): ") > (2 - len(girdi)):
-                    os.write(fd, (girdi.pop(0) + "\n").encode())
-        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), ekran
+        vm = lambda: next(g for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105")  # noqa: E731
+        kurulu()
+        check("kapalı ve ayar ISO'su takılı: tamamlanacak", ("web1", "ayse", False, True, "finish", "", "", []), [vm()[k] for k in ("name", "user", "running", "mine", "stage", "ip", "hostKey", "checks")] and tuple(vm()[k] for k in ("name", "user", "running", "mine", "stage", "ip", "hostKey", "checks")))
+        rc, out, err = run("bitir")
+        v = state()["vm"]["105"]
+        check("açılır, ISO'lar çıkar, ayar ISO'su silinir", (0, "running", "none,media=cdrom", "none,media=cdrom", []), (rc, v["status"], v["ide2"], v["ide3"], [f.name for f in (b / "iso").iterdir()]))
+        r = vm()
+        check("hazır: docker0 değil gerçek adres", (True, "ready", "192.0.2.7"), (r["running"], r["stage"], r["ip"]))
+        check("parmak izi ve kontroller", (True, [("partitions", "ok"), ("ssh_password", "ok"), ("services", "ok")]), (r["key"] == r["hostKey"] and len(r["key"]) == 50, [(x["id"], x["result"]) for x in r["checks"]]))
+        check("ikinci kez zararsız", (0, False), (run("bitir")[0], "qm set" in calls().split("qm agent")[-1]))
+        degis(icerde={"lsblk": lsblk(**{"/var": 30}), "sshd": "passwordauthentication yes\n", "systemctl": "x.service loaded failed\n"})
+        check("sorunlar görünür", [("partitions", "problem", "/var"), ("ssh_password", "problem", ""), ("services", "problem", "x.service")], [(x["id"], x["result"], x["text"]) for x in vm()["checks"]])
+        degis(icerde={})
+        check("okunamayan sorun sayılmaz", ["unreadable"] * 3, [x["result"] for x in vm()["checks"]])
 
-    setup()
-    rc, ekran = oyna("vm-olustur.yml", [PAROLA, PAROLA], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
-    check("oluşturma: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_create konuk=3 calisan=2 tamamlanacak=0" in ekran) if rc == 0 else (rc, ekran[-1500:]))
-    check("parola olduğu gibi ulaşır, -vvv çıktısında görünmez", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), "Gizli'" in ekran, OZET in ekran))
-    f = b / "tarama/pve/proxmox.json"
-    check("liste bu bilgisayarda 0600", (0o600, 1, ["101", "102", "105"]), (lambda o: (f.stat().st_mode & 0o777, o["schema"], [g["id"] for g in o["guests"]]))(json.loads(f.read_text())))
-    setup(iso=[])
-    rc, ekran = oyna("vm-olustur.yml", [], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
-    check("denetim geçmezse parola sorulmaz ve neden görünür", (True, False, True), (rc not in (0, None), "görünmez): " in ekran, "Hiçbir şey yapılmadı: Ubuntu Server ISO'su bulunamadı" in ekran))
-    kurulu()
-    rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
-    check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
+        kurulu(vmx={"kurulu": False, "status": "running"})
+        rc, out, err = run("bitir")
+        check("kurulum sürerken dokunulmaz", (1, True, False, True), (rc, "sürüyor" in err, "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+        check("sürerken aşama", "installing", vm()["stage"])
+        kurulu(vmx={"kurulu": False})
+        rc, out, err = run("bitir")
+        check("yanıt yoksa ISO'lar yerinde kalır", (1, True, False, True), (rc, "yanıt vermedi" in err, "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+        kurulu({"lsblk": 'SIZE="99" MOUNTPOINT="/target/var/log/audit"\n'})
+        check("canlı kurulum ortamı kurulmuş sayılmaz", (1, False), (run("bitir")[0], "qm set" in calls()))
+        kurulu()
+        for k, kotu in (("vm 101 eski", "KeyLab'ın açtığı"), ("ct 102 dns", "KeyLab'ın açtığı"), ("vm 105 baska", "adı artık"), ("vm 1; id", "anlaşılamadı"), ("", "anlaşılamadı")):
+            rc, out, err = run("bitir", konuk=k)
+            check(f"başka konuğa dokunulmaz: {k!r}", (1, True, False), (rc, kotu in err, bool(re.search("^(qm|pct) (set|start)", calls(), re.M))))
+        setup()
+        run("kur", istek=TEK)
+        s = state()
+        s["vm"]["105"].update({"status": "stopped", "kurulu": True})
+        s["icerde"]["lsblk"] = 'SIZE="%d" MOUNTPOINT="/boot/efi"\nSIZE="%d" MOUNTPOINT="/"\n' % (GIB // 2, 7 * GIB // 2)
+        degis(**s)
+        check("tek bölümlü VM tamamlanır ve bölümleri tamam görünür", (0, "ok"), (run("bitir")[0], vm()["checks"][0]["result"] if vm()["checks"] else None))
+        kurulu(vmx={"ide3": "local:iso/baska.iso,media=cdrom"})
+        check("başka ISO çıkarılmaz, silinmez", (0, False, True), (run("bitir")[0], "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
 
-    for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
-                           ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=2 calisan=1")):
-        rc, ekran = oyna(ad, [], **kw)
-        check(f"{ad}: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT " + bekle in ekran) if rc == 0 else (rc, ekran[-900:]))
+        print("-- güç")
+        for tur, no, ad, komut in (("vm", "101", "eski", "qm"), ("ct", "102", "dns", "pct")):
+            for is_, once, sonra, arg in (("start", "stopped", "running", ""), ("shutdown", "running", "stopped", " --timeout 120"), ("reboot", "running", "running", " --timeout 120"), ("stop", "running", "stopped", "")):
+                setup()
+                s = state()
+                s[tur][no]["status"] = once
+                degis(**s)
+                rc, out, err = run("guc", konuk=f"{tur} {no} {ad}", guc=is_)
+                check(f"{komut} {is_}", (0, sonra, [f"{komut} {is_} {no}{arg}"]), (rc, state()[tur][no]["status"], degistirdi()))
+        setup()
+        check("zaten çalışan yeniden başlatılmaz", (0, True, []), (lambda x: (x[0], "zaten çalışıyor" in x[1], degistirdi()))(run("guc", konuk="vm 101 eski", guc="start")))
+        check("kapalı konuk durdurulmaz", (0, True, []), (lambda x: (x[0], "zaten kapalı" in x[1], degistirdi()))(run("guc", konuk="ct 102 dns", guc="stop")))
+        for k, g, kotu in (("vm 101 yeni", "stop", "adı artık eski"), ("vm 101", "stop", "adı artık"), ("vm 102 dns", "start", "konuk yok"), ("vm 900 kalip", "start", "konuk yok"), ("kvm 101 eski", "stop", "anlaşılamadı"), ("vm 101;id eski", "stop", "anlaşılamadı"),
+                           ("vm 101 eski", "destroy", "Güç işlemi"), ("vm 101 eski", "", "Güç işlemi")):
+            rc, out, err = run("guc", konuk=k, guc=g)
+            check(f"güç reddi: {k!r} {g!r}", (1, True, []), (rc, kotu in err, degistirdi()))
+        setup(bozuk=["qm shutdown", "qm stop"])
+        check("kapanmayan VM'de zorla durdurma önerilir", (1, True), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="shutdown")))
+        check("zorla durdurma hatasında önerilmez", (1, False), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="stop")))
+
+        print("-- snapshot")
+        setup()
+        o = {g["id"]: g["snapshots"] for g in json.loads(run("oku")[1])["guests"]}
+        check("snapshot'lar yeniden eskiye; Proxmox'un kendi bölümleri listelenmez", [("son", 200, True, True), ("yarim", 150, False, False), ("ilk", 100, False, True)], [(s["name"], s["time"], s["ram"], s["ready"]) for s in o["101"]])
+        check("CT'de de", [{"name": "temiz", "time": 50, "ram": False, "ready": True}], o["102"])
+        for ad, is_, k, snap, komut in (("alma", "al", "vm 101 eski", "yeni-1", "qm snapshot 101 yeni-1"), ("çalışan konuk dönüşten sonra başlatılır", "don", "vm 101 eski", "ilk", "qm rollback 101 ilk --start 1"), ("yarım kalan silinebilir", "snapsil", "vm 101 eski", "yarim", "qm delsnapshot 101 yarim"),
+                                       ("CT alma", "al", "ct 102 dns", "x_2", "pct snapshot 102 x_2"), ("kapalı CT kapalı kalır", "don", "ct 102 dns", "temiz", "pct rollback 102 temiz"), ("CT silme", "snapsil", "ct 102 dns", "temiz", "pct delsnapshot 102 temiz")):
+            setup()
+            rc, out, err = run(is_, konuk=k, snapshot=snap)
+            check(ad, (0, True, [komut]), (rc, snap in out, degistirdi()))
+        for is_, k, snap, kotu in (("al", "vm 101 eski", "ilk", "zaten var"), ("don", "vm 101 eski", "yok", "snapshot yok"), ("snapsil", "vm 101 eski", "temiz", "snapshot yok"), ("don", "vm 101 eski", "yarim", "yarım kalmış"), ("al", "vm 101 baska", "yeni", "adı artık"),
+                                   *[("al", "vm 101 eski", x, "Snapshot adı") for x in ("", "a", "1a", "--start", "a b", "a;id", "a" * 41, "ad\n", "Current", "vzdump", "PENDING")], ("don", "vm 101 eski", "--start", "Snapshot adı")):
+            setup()
+            rc, out, err = run(is_, konuk=k, snapshot=snap)
+            check(f"snapshot reddi: {is_} {snap!r}", (1, True, []), (rc, kotu in err and "Traceback" not in err, degistirdi()))
+        for hata, is_, bekle in (("snapshot feature is not available", "al", "depo snapshot desteklemiyor"), ("can't rollback, 'ilk' is not most recent snapshot on 'x'", "don", "yalnız en yeni"), ("VM is locked (backup)", "al", "locked (backup)")):
+            setup(snaphata=hata)
+            rc, out, err = run(is_, konuk="vm 101 eski", snapshot="yeni" if is_ == "al" else "ilk")
+            check(f"Proxmox'un nedeni görünür: {hata}", (1, True), (rc, bekle in err))
+        setup()
+        run("kur")
+        check("kurulumu bitmemiş VM'de alınmaz", (1, True, False), (lambda x: (x[0], "kurulumu tamamlayın" in x[2], "qm snapshot" in calls()))(run("al", snapshot="yeni")))
+
+        print("-- yedek")
+        setup()
+        o = json.loads(run("oku")[1])
+        check("yedekler yeniden eskiye; tanınmayan adlar atlanır", [(Y102, "ct", "102", 300, 0, "", True), (Y777, "ct", "777", 200, 0, "", False), (Y101, "vm", "101", 100, 3072, "eski", False), (PBS, "vm", "101", 50, 0, "pbs", False)],
+              [tuple(y[k] for k in ("vol", "kind", "guest", "time", "size", "note", "protected")) for y in o["backups"]])
+        check("yedek ve container depoları", (["local"], ["local-lvm"]), ([d["name"] for d in o["backupStores"]], [d["name"] for d in o["ctStores"]]))
+        dump = lambda n: f"vzdump {n} --storage local --mode snapshot --compress zstd --remove 0 --notes-template '{{{{guestname}}}}'"  # noqa: E731
+        for ad, is_, kw, komut in (("VM yedeği; eski yedekler silinmez", "yedekal", {"konuk": "vm 101 eski", "depo": "local"}, [dump(101)]), ("CT yedeği", "yedekal", {"konuk": "ct 102 dns", "depo": "local"}, [dump(102)]),
+                                   ("numarası dolu: yeni numara, yeni MAC, yeni ad", "yedekac", {"yedek": Y101, "depo": "local-lvm"}, [f"qmrestore {Y101} 105 --storage local-lvm --unique 1", "qm set 105 --name eski-105"]),
+                                   ("numarası boş: aynı numara ve MAC", "yedekac", {"yedek": Y777, "depo": "local-lvm"}, [f"pct restore 777 {Y777} --storage local-lvm"]),
+                                   ("PBS yedeği", "yedekac", {"yedek": PBS, "depo": "local-lvm"}, [f"qmrestore {PBS} 105 --storage local-lvm --unique 1", "qm set 105 --name eski-105"]),
+                                   ("silme", "yedeksil", {"yedek": Y101}, [f"pvesm free {Y101}"])):
+            setup()
+            rc, out, err = run(is_, **kw)
+            check(ad, (0, komut), (rc, degistirdi()) if rc == 0 else (rc, err))
+
+        def kapali(**kw):
+            setup(**kw)
+            s = state()
+            s["vm"]["101"]["status"] = "stopped"
+            s["ct"]["102"]["rootfs"] = "baska-lvm:vm-102-disk-0,size=8G"
+            degis(**s)
+
+        kapali()
+        check("VM'in üstüne", (0, [f"qmrestore {Y101} 101 --force 1"]), (run("yedekyaz", konuk="vm 101 eski", yedek=Y101)[0], degistirdi()))
+        kapali()
+        check("CT'nin üstüne: kendi deposunda", (0, [f"pct restore 102 {Y102} --force 1 --storage baska-lvm"]), (run("yedekyaz", konuk="ct 102 dns", yedek=Y102)[0], degistirdi()))
+        yok = "local:backup/vzdump-qemu-101-2020_01_01-00_00_00.vma.zst"
+        for ad, hazirla, is_, kw, kotu in (("yedek tutmayan depo", setup, "yedekal", {"konuk": "vm 101 eski", "depo": "local-lvm"}, "yedek tutmuyor"), ("etkin olmayan depo", setup, "yedekal", {"konuk": "vm 101 eski", "depo": "nfs"}, "etkin değil"), ("seçenek gibi depo", setup, "yedekal", {"konuk": "vm 101 eski", "depo": "--all"}, "etkin değil"),
+                                           ("adı değişen konuk", setup, "yedekal", {"konuk": "vm 101 yeni", "depo": "local"}, "adı artık"), ("olmayan yedek", setup, "yedekac", {"yedek": yok, "depo": "local-lvm"}, "bulunamadı"), ("kötü yol", setup, "yedekac", {"yedek": "local:backup/../x.vma.zst", "depo": "local-lvm"}, "bulunamadı"),
+                                           ("VM diski tutmayan depo", setup, "yedekac", {"yedek": Y101, "depo": "local"}, "VM diski"), ("CT diski tutmayan depo", setup, "yedekac", {"yedek": Y777, "depo": "local"}, "CT diski"),
+                                           ("açık konuğun üstüne", setup, "yedekyaz", {"konuk": "vm 101 eski", "yedek": Y101}, "Önce kapatın"), ("başka konuğun yedeği", kapali, "yedekyaz", {"konuk": "vm 101 eski", "yedek": Y102}, "konuğunun değil"), ("silinecek yedek yok", setup, "yedeksil", {"yedek": ""}, "bulunamadı"), ("korumalı yedek", setup, "yedeksil", {"yedek": Y102}, "korumalı")):
+            hazirla()
+            rc, out, err = run(is_, **kw)
+            check(f"yedek reddi: {ad}", (1, True, []), (rc, kotu in err and "Traceback" not in err, degistirdi()) if kotu in err else (rc, err))
+        for mp in ("/srv/veri,mp=/veri", "local-lvm:vm-102-disk-1,mp=/veri,size=8G"):
+            kapali()
+            s = state()
+            s["ct"]["102"]["mp0"] = mp
+            degis(**s)
+            check(f"ek diski olan CT'nin üstüne yazılmaz: {mp[:9]}", (1, True, []), (lambda x: (x[0], "ek diski" in x[2], degistirdi()))(run("yedekyaz", konuk="ct 102 dns", yedek=Y102)))
+        setup(dump="INFO: starting\nERROR: Backup of VM 101 failed - no space left on device\nINFO: Failed at 2027\njob errors\n")
+        check("yedeğin asıl nedeni görünür", (1, True), (lambda x: (x[0], x[2].strip().endswith("no space left on device")))(run("yedekal", konuk="vm 101 eski", depo="local")))
+        setup()
+        run("kur")
+        check("kurulumu bitmemiş VM yedeklenmez", (1, False), (run("yedekal", depo="local")[0], "vzdump" in calls()))
+
+        print("-- silme")
+        kurulu()
+        (b / "iso/baska.iso").write_text("x")
+        rc, out, err = run("sil")
+        check("kapalı VM ve ayar ISO'su silinir, başkası kalır", (0, ["101", "900"], ["baska.iso"], True), (rc, sorted(state()["vm"]), [f.name for f in (b / "iso").iterdir()], "qm destroy 105 --purge 1" in calls()))
+        for ad, k, hazirla, kotu in (("KeyLab'ın açmadığı", "vm 101 eski", None, "buradan silinmez"), ("CT", "ct 102 dns", None, "buradan silinmez"), ("adı değişen", "vm 105 eski", None, "adı artık"), ("açık", "vm 105 web1", "running", "açık"), ("olmayan", "vm 107 x", None, "konuk yok")):
+            kurulu(vmx={"status": hazirla or "stopped"})
+            rc, out, err = run("sil", konuk=k)
+            check(f"silme reddi: {ad}", (1, True, False, True), (rc, kotu in err, "destroy" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+        kurulu(bozuk=[])
+        degis(bozuk=["qm destroy"])
+        rc, out, err = run("sil")
+        check("silinemeyen VM'in ayar ISO'su yerinde kalır", (1, True, True), (rc, "bozuldu" in err, (b / "iso/keylab-ayar-105.iso").exists()))
+        os.rename(b / "etc/pve", b / "etc/yok")
+        setup_disi = run("oku")
+        os.rename(b / "etc/yok", b / "etc/pve")
+        check("Proxmox değilse durur", (1, True), (setup_disi[0], "Proxmox değil" in setup_disi[2]))
+
+        gorev = next(t for t in lib.load("roles/proxmox_motor/tasks/main.yml") if "ansible.builtin.command" in t)
+        check("istek sunucunun günlüğüne de yazılmaz (no_log)", True, gorev.get("no_log"))
+
+    if KISIM != "motor":
+        print("-- playbook (gerçek Ansible, sahte terminal)")
+        (b / "env.yml").write_text("all: {children: {proxmox: {hosts: {pve: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: '%s'}}}}}\n" % sys.executable)
+
+        def oyna(ad, girdi, **vs):
+            """girdi: parola istemine yazılacak satırlar; dönüş (çıkış kodu, ekran)."""
+            (b / "vars.json").write_text(json.dumps({"proxmox_scan_dir": str(b / "tarama"), **vs}))
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.chdir(ROOT)
+                os.environ.update({**env, "PATH": f"{b / 'bin'}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_LOCAL_TEMP": str(b / "at"), "ANSIBLE_REMOTE_TEMP": str(b / "rt"), "ANSIBLE_NOCOLOR": "1"})
+                os.execvp("ansible-playbook", ["ansible-playbook", "-vvv", "-i", str(b / "env.yml"), "-e", "@" + str(b / "vars.json"), "playbooks/" + ad])
+            ekran, girdi, son = "", list(girdi), time.monotonic() + 120
+            while time.monotonic() < son:
+                if select.select([fd], [], [], 0.5)[0]:
+                    try:
+                        d = os.read(fd, 65536)
+                    except OSError:
+                        break
+                    if not d:
+                        break
+                    ekran += d.decode("utf-8", "replace")
+                    if girdi and ekran.count("görünmez): ") > (2 - len(girdi)):
+                        os.write(fd, (girdi.pop(0) + "\n").encode())
+            return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), ekran
+
+        setup()
+        rc, ekran = oyna("vm-olustur.yml", [PAROLA, PAROLA], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
+        check("oluşturma: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_create konuk=3 calisan=2 tamamlanacak=0" in ekran) if rc == 0 else (rc, ekran[-1500:]))
+        check("parola olduğu gibi ulaşır, -vvv çıktısında görünmez", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), "Gizli'" in ekran, OZET in ekran))
+        f = b / "tarama/pve/proxmox.json"
+        check("liste bu bilgisayarda 0600", (0o600, 1, ["101", "102", "105"]), (lambda o: (f.stat().st_mode & 0o777, o["schema"], [g["id"] for g in o["guests"]]))(json.loads(f.read_text())))
+        setup(iso=[])
+        rc, ekran = oyna("vm-olustur.yml", [], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
+        check("denetim geçmezse parola sorulmaz ve neden görünür", (True, False, True), (rc not in (0, None), "görünmez): " in ekran, "Hiçbir şey yapılmadı: Ubuntu Server ISO'su bulunamadı" in ekran))
+        kurulu()
+        rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
+        check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
+
+        for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
+                               ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
+                               ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=3 calisan=1")):
+            rc, ekran = oyna(ad, [], **kw)
+            check(f"{ad}: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT " + bekle in ekran) if rc == 0 else (rc, ekran[-900:]))
 
 print("TAMAM" if not lib.fails else f"BASARISIZ: {lib.fails}")
 sys.exit(1 if lib.fails else 0)

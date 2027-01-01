@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "sshpocket_api": 1,
   "name": "Proxmox: sanal makineler ve container'lar",
-  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır, snapshot'larını yönetir; otomatik kurulumla Ubuntu Server VM'i açar ve KeyLab'ın açtığı VM'leri siler.",
+  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır, snapshot'larını ve yedeklerini yönetir; otomatik kurulumla Ubuntu Server VM'i açar ve KeyLab'ın açtığı VM'leri siler.",
   "runner": "ansible",
   "requires": {
     "control": {
@@ -246,6 +246,117 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.snapshot_delete"
       }
+    },
+    "backup": {
+      "cmd": "ansible-playbook playbooks/yedek-al.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_store"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Seçilen konuğun bütün disklerini tek yedek dosyasında saklar; konuk kapatılmaz, eski yedekler silinmez.",
+        "Büyük diskte uzun sürer. Bitene kadar KeyLab'ı ve bağlantıyı kapatmayın."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.backup"
+      }
+    },
+    "backup_restore": {
+      "cmd": "ansible-playbook playbooks/yedek-ac.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_backup",
+        "proxmox_store"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yedeği ayrı bir konuk olarak açar; var olan konuklara dokunmaz. Yeni konuk kapalı gelir.",
+        "Aslı duruyorsa ikisini aynı anda çalıştırmayın: adresleri çakışabilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.backup_restore"
+      }
+    },
+    "backup_overwrite": {
+      "cmd": "ansible-playbook playbooks/yedek-yaz.yml",
+      "effects": [
+        "changes-config",
+        "destructive"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_backup"
+      ],
+      "risk_vars": [],
+      "warnings": [
+        "Konuğun şimdiki diskleri ve snapshot'ları SİLİNİR, yerine yedektekiler gelir. GERİ ALINAMAZ.",
+        "Yalnız kapalı konukta çalışır. İş yarıda kalırsa konuk açılmaz; yedeği yeniden geri yükleyin."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.backup_overwrite"
+      }
+    },
+    "backup_delete": {
+      "cmd": "ansible-playbook playbooks/yedek-sil.yml",
+      "effects": [
+        "changes-config",
+        "destructive"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "requires_vars": [
+        "proxmox_backup"
+      ],
+      "risk_vars": [],
+      "warnings": [
+        "Seçilen yedeği depodan siler. GERİ ALINAMAZ.",
+        "Proxmox'ta korumalı işaretlenen yedek silinmez."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.backup_delete"
+      }
     }
   },
   "vars": [
@@ -274,7 +385,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "power, vm_finish, delete ve snapshot eylemleri okur: hedef konuk, `vm 105 web1` biçiminde. Ad tutmazsa dokunulmaz. KeyLab doldurur"
+      "description": "power, vm_finish, delete, snapshot eylemleri, backup ve backup_overwrite okur: hedef konuk, `vm 105 web1` biçiminde. Ad tutmazsa dokunulmaz. KeyLab doldurur"
     },
     {
       "name": "proxmox_power",
@@ -289,6 +400,20 @@
       "default": "",
       "group": "Proxmox",
       "description": "Yalnız snapshot eylemleri okur: snapshot'ın adı (2-40 karakter; harf, rakam, - ve _). KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_backup",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "backup_restore, backup_overwrite ve backup_delete okur: yedeğin Proxmox'taki adı (`local:backup/vzdump-…`). KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_store",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "backup (yedeğin yazılacağı depo) ve backup_restore (disklerin açılacağı depo) okur. KeyLab doldurur"
     }
   ]
 }
