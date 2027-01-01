@@ -30,6 +30,7 @@ def bit(x=None, rc=0):
     if x is not None: print(x if isinstance(x, str) else json.dumps(x))
     sys.exit(rc)
 def ol(m): sys.stderr.write("uzun satir\n" + m + "\n"); bit(rc=2)
+if " ".join([me] + a[:1]) in s.get("yanit", {}): ol(s["yanit"][" ".join([me] + a[:1])])
 if me in s["bozuk"] or " ".join([me] + a[:1]) in s["bozuk"]: ol("bozuldu")
 if me == "ping": bit(rc=0 if a[-1] in s.get("dolu", []) else 1)
 if me == "openssl":
@@ -445,6 +446,10 @@ with tempfile.TemporaryDirectory() as tmp:
             s["ct"]["102"]["rootfs"] = "baska-lvm:vm-102-disk-0,size=8G"
             degis(**s)
 
+        kapali(yanit={"qmrestore " + Y101: "backup belongs to another guest: its uid 'a' differs from uid 'b' of the existing VM 101 - use 'allow-identity-mismatch' to overwrite the VM anyway"})
+        check("aynı numaralı başka makinenin yedeği: Proxmox'un reddi anlaşılır", (1, True), (lambda x: (x[0], "başka bir makinenin" in x[2] and "ayrı olarak geri yükleyin" in x[2]))(run("yedekyaz", konuk="vm 101 eski", yedek=Y101)))
+        kapali(yanit={"vzdump 101": "400 Parameter verification failed.\nstorage: storage 'x' is not available\nmode: bad value\nvzdump {<vmid>} [OPTIONS]"})
+        check("parametre hatasında neden görünür, kullanım satırı değil", (1, True, False), (lambda x: (x[0], "storage: storage 'x' is not available; mode: bad value" in x[2], "OPTIONS" in x[2]))(run("yedekal", konuk="vm 101 eski", depo="local")))
         kapali()
         check("VM'in üstüne", (0, [f"qmrestore {Y101} 101 --force 1"]), (run("yedekyaz", konuk="vm 101 eski", yedek=Y101)[0], degistirdi()))
         kapali()
@@ -600,6 +605,11 @@ with tempfile.TemporaryDirectory() as tmp:
         check("betik geçerli sh", (0, ""), (lambda x: (x.returncode, x.stderr))(subprocess.run(["/bin/sh", "-n"], input=re.search(r'BUYUT = r"""(.*?)"""', SCRIPT, re.S).group(1), capture_output=True, text=True)))
         setup()
         check("bekleyen değişiklik görünür", [("101", True), ("102", False)], [(g["id"], g["pending"]) for g in json.loads(run("oku")[1])["guests"]])
+        eski102 = oku_dosya102.read_text() if (oku_dosya102 := b / "etc/pve/lxc/102.conf").exists() else None
+        for metin, bekle in (("cores: 2\n\n[pve:pending]\nmeta: uid=abc\n", False), ("cores: 2\n\n[pve:pending]\nmeta: uid=abc\ncores: 4\n", True), ("cores: 2\n\n[pve:pending]\n\n[ilk]\ncores: 1\n", False)):
+            oku_dosya102.write_text(metin)
+            check(f"bekleyen ayar: {metin!r}", bekle, next(g["pending"] for g in json.loads(run("oku")[1])["guests"] if g["id"] == "102"))
+        oku_dosya102.write_text(eski102) if eski102 is not None else oku_dosya102.unlink()
 
         print("-- silme")
         kurulu()
