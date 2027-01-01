@@ -14,6 +14,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `ctStores[]`, `backupStores[]` | container diski ve yedek tutabilen depolar, `stores[]` biçiminde |
 | `backups[]` | yedekler, yeniden eskiye: `vol` (Proxmox'taki adı), `kind`, `guest` (numara), `time` (Unix sn), `size` (MB), `note` (ilk satır), `protected` |
 | `templates[]` | container şablonları (Debian 12+, Ubuntu 22.04+; standard, amd64): `name`, `ready` (sunucuya indirilmiş mi) |
+| `networks[]` | ağ köprüleri: `name`, sunucunun o köprüdeki adresi `cidr` ve `gateway` (yoksa boş) |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
 | `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi) |
@@ -58,9 +59,9 @@ Sıra: istek denetlenir (bir şey yazılmaz) → parola terminalde iki kez sorul
 
 ## Yeni container: `proxmox_ct_spec`
 
-Boşlukla ayrılmış, hepsi gerekli çiftler: `no ad kullanici cekirdek bellek disk depo sablon ag` (`bellek` **MB**, `disk` GB, `sablon` `templates[].name`). SSH anahtarı `proxmox_vm_key` ile verilir.
+Boşlukla ayrılmış, hepsi gerekli çiftler: `no ad kullanici cekirdek bellek disk depo sablon ag` (`bellek` **MB**, `disk` GB, `sablon` `templates[].name`). SSH anahtarı `proxmox_vm_key` ile verilir. Sabit adres için ikisi birlikte eklenir: `ip=192.168.1.50/24 gw=192.168.1.1`; yoksa DHCP kullanılır. Ad sunucusu Proxmox'unkidir. Adres başka bir konuğa verilmişse ya da ping'e yanıt veriyorsa container açılmaz; ping'e kapalı cihazlar böyle yakalanamaz.
 
-Sıra: istek denetlenir → parola terminalde iki kez sorulur → şablon yoksa `pveam download` ile iner (özetini Proxmox doğrular) → yetkisiz (unprivileged), `nesting=1`, DHCP'li container `keylab-ct` etiketiyle açılır ve başlatılır → içinde sudo yetkili kullanıcı, parola ve SSH anahtarı kurulur; SSH'ta parola ve root girişi kapatılır. Şablonda sudo yoksa (Debian) apt ile kurulur, bunun için container'ın internete çıkması gerekir. Adımlardan biri düşerse container `broken` görünür; silinip yeniden açılır.
+Sıra: istek denetlenir → parola terminalde iki kez sorulur → şablon yoksa `pveam download` ile iner (özetini Proxmox doğrular) → yetkisiz (unprivileged), `nesting=1` container `keylab-ct` etiketiyle açılır ve başlatılır → içinde sudo yetkili kullanıcı, parola ve SSH anahtarı kurulur; SSH'ta parola ve root girişi kapatılır. Şablonda sudo yoksa (Debian) apt ile kurulur, bunun için container'ın internete çıkması gerekir. Adımlardan biri düşerse container `broken` görünür; silinip yeniden açılır.
 
 Parola özeti `pct exec`'in stdin'inden gider, sunucunun komut satırlarında görünmez.
 
@@ -97,6 +98,6 @@ Yalnız `keylab-vm` etiketli VM ve `keylab-ct` etiketli container, **kapalıyken
 
 - Yeni VM yalnız Ubuntu Server amd64, UEFI, tek disk, DHCP; kümede açılmaz.
 - Ayar ISO'su `vm_finish` koşana kadar depoda durur ve parola özetini içerir (yalnız root okur).
-- Yeni container yalnız DHCP'li ve yetkisizdir; Docker için VM önerilir.
+- Yeni container yetkisizdir, yalnız IPv4 alır; Docker için VM önerilir.
 - `keylab-vm` ya da `keylab-ct` etiketli bir konuk Proxmox'ta kopyalanırsa kopya da KeyLab'ın sayılır.
 - Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, boyut, snapshot, yedek, container açma ve tek bölümlü kurulum henüz yalnız sahte komutlarla.
