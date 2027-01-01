@@ -57,6 +57,11 @@ def kos(*a, stdin=None, sure=60):
 
 
 def sebep(err):
+    """Hatanın tek satırlık nedeni. Parametre hatasında son satır nedeni değil komutun kullanımını yazar."""
+    _, var, parametre = err.partition("Parameter verification failed.")
+    neden = re.findall(r"^([a-z][a-z0-9-]*: .+)$", parametre, re.M) if var else []
+    if neden:
+        return "; ".join(neden)[:300]
     return (err.strip().splitlines() or ["neden bildirilmedi"])[-1][:300]
 
 
@@ -645,7 +650,8 @@ def ayar_dosyasi(tur, no):
 
 def bekleyen(tur, no):
     """Yeniden başlatınca geçerli olacak ayar var mı"""
-    return bool(re.search(r"^\[(?:PENDING|pve:pending)\]\n[^\[\n]", ayar_dosyasi(tur, no), re.M))
+    m = re.search(r"^\[(?:PENDING|pve:pending)\]\n([^\[]*)", ayar_dosyasi(tur, no), re.M)
+    return bool(m and [x for x in m.group(1).splitlines() if x.strip() and not x.startswith("meta:")])    # meta: yarım kalan geri yüklemenin kaydı, ayar değil
 
 
 def ana_disk(tur, c):
@@ -1192,6 +1198,8 @@ def yedek_bul(i):
 
 def geri_yukle(y, no, *a):
     rc, _, err = kos(*(["qmrestore", y["vol"], no] if y["kind"] == "vm" else ["pct", "restore", no, y["vol"]]), *a, sure=UZUN)
+    if "allow-identity-mismatch" in err:                                            # Proxmox 9.2+: numara aynı, makine başka
+        raise Hata("Bu yedek %s numarasını daha önce kullanan başka bir makinenin; üstüne yazılmadı. Yedeği ayrı olarak geri yükleyin." % no)
     if rc:
         raise Hata("%s: %s" % (no, sebep(err)))
 
