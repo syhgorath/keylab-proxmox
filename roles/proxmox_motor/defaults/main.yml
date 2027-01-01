@@ -3,10 +3,12 @@
 proxmox_vm_spec: ""
 # vm_create: VM'e konacak SSH açık anahtarı (tür ve gövde, açıklamasız)
 proxmox_vm_key: ""
-# power, delete, vm_finish, snapshot*, backup, backup_overwrite: hedef, "tür numara ad" ("vm 105 web1"); ad tutmazsa dokunulmaz
+# power, resize, delete, vm_finish, snapshot*, backup, backup_overwrite: hedef, "tür numara ad" ("vm 105 web1"); ad tutmazsa dokunulmaz
 proxmox_guest: ""
 # power: start | shutdown | reboot | stop
 proxmox_power: ""
+# resize: yeni değerler, "cekirdek=4 bellek=8192 disk=100" (MB, GB); yazılmayan değişmez
+proxmox_size: ""
 # snapshot, snapshot_rollback, snapshot_delete: snapshot'ın adı
 proxmox_snapshot: ""
 # backup_restore, backup_overwrite, backup_delete: yedeğin Proxmox'taki adı ("local:backup/vzdump-…")

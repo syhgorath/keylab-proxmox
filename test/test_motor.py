@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proxmox motoru: okuma, güç, açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+"""Proxmox motoru: okuma, güç, boyut, açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
 import json
 import os
 import pty
@@ -62,7 +62,9 @@ if me == "qmrestore" or a[0] == "restore":
     k, n, y = (V, a[1], a[0]) if me == "qmrestore" else (C, a[1], a[2])
     if n in k and "--force" not in a: ol("dolu")
     k[n] = {**k.get(n, {"name": s["yedekadi"]}), "status": "stopped", "kaynak": y}; bit()
-if me == "pct" and a[0] == "set": C[a[1]]["name"] = a[3]; bit()
+if me in ("qm", "pct") and a[0] == "resize": bit()
+if me == "pct" and a[0] == "set":
+    C[a[1]].update({"hostname": a[3], "name": a[3]} if a[2] == "--hostname" else {}); bit()
 if me in ("qm", "pct") and a[0] in ("snapshot", "rollback", "delsnapshot"):
     if s.get("snaphata"): ol(s["snaphata"])
     bit()
@@ -135,7 +137,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -359,6 +361,34 @@ with tempfile.TemporaryDirectory() as tmp:
         run("kur")
         check("kurulumu bitmemiş VM yedeklenmez", (1, False), (run("yedekal", depo="local")[0], "vzdump" in calls()))
 
+        print("-- boyut")
+
+        def boy(metin, k="vm 101 eski", acik=True, **x):
+            setup()
+            s = state()
+            s["vm"]["101"].update({"scsi0": "local-lvm:vm-101-disk-1,iothread=1,size=80G", "ide2": "none,media=cdrom", "efidisk0": "local-lvm:vm-101-disk-0,size=4M", "boot": "order=scsi0;ide2"})
+            s["ct"]["102"].update({"rootfs": "local-lvm:vm-102-disk-0,size=3584M"})
+            s["vm" if k.startswith("vm") else "ct"][k.split()[1]].update({"status": "running" if acik else "stopped", **x})
+            degis(**s)
+            rc, out, err = run("boyut", konuk=k, boyut=metin)
+            return rc, degistirdi(), out + err
+
+        for ad, kw, komut in (("hepsi", {"metin": "cekirdek=4 bellek=8192 disk=100"}, ["qm set 101 --cores 4 --memory 8192", "qm resize 101 scsi0 100G"]), ("yalnız disk", {"metin": "disk=81"}, ["qm resize 101 scsi0 81G"]), ("yalnız bellek", {"metin": "bellek=512"}, ["qm set 101 --memory 512"]),
+                              ("iki soket", {"metin": "cekirdek=4", "sockets": 2}, ["qm set 101 --cores 2"]), ("eski açılış diski", {"metin": "disk=10", "boot": "c", "bootdisk": "virtio0", "virtio0": "x:y,size=9G"}, ["qm resize 101 virtio0 10G"]),
+                              ("CT", {"metin": "cekirdek=1 bellek=2048 disk=4", "k": "ct 102 dns"}, ["pct set 102 --cores 1 --memory 2048", "pct resize 102 rootfs 4G"]), ("kapalı CT'de az bellek", {"metin": "bellek=512", "k": "ct 102 dns", "acik": False}, ["pct set 102 --memory 512"])):
+            r = boy(**kw)
+            check("boyut: " + ad, (0, komut), r[:2] if r[0] == 0 else r)
+        for metin, kw, kotu in (("", {}, "yazılmadı"), ("disk=80", {}, "yalnız büyütülebilir; şimdi 80 GB"), ("disk=3", {"k": "ct 102 dns"}, "şimdi 3.5 GB"), ("cekirdek=5", {}, "4 işlemci"), ("bellek=65536", {}, "15 GB"), ("bellek=32", {}, "en az 64"), ("bellek=1024", {"k": "ct 102 dns"}, "1024 MB kullanıyor"),
+                                ("cekirdek=3", {"sockets": 2}, "katı olmalı"), ("cekirdek=2", {"vcpus": 1}, "işlemci sınırı"), ("cekirdek=2", {"k": "ct 102 dns", "cpulimit": "1"}, "işlemci sınırı"), ("disk=0", {}, "anlaşılamadı"), ("disk=+5", {}, "anlaşılamadı"), ("disk=90 disk=91", {}, "anlaşılamadı"), ("x=1", {}, "anlaşılamadı"), ("bellek=1e3", {}, "anlaşılamadı"),
+                                ("cekirdek=2 disk=10", {}, "yalnız büyütülebilir"), ("disk=90", {"boot": "", "virtio0": "x:y,size=9G"}, "disk bulunamadı"), ("disk=90", {"k": "vm 101 yeni"}, "adı artık")):
+            r = boy(metin, **kw)
+            check(f"boyut reddi: {metin!r} {kw}", (1, [], True), (*r[:2], kotu in r[2] and "Traceback" not in r[2]) if kotu in r[2] else r)
+        setup()
+        run("kur")
+        check("kurulumu bitmemiş VM'in boyutu değişmez", (1, True), (lambda x: (x[0], "kurulumu tamamlayın" in x[2]))(run("boyut", boyut="cekirdek=1")))
+        setup()
+        check("bekleyen değişiklik görünür", [("101", True), ("102", False)], [(g["id"], g["pending"]) for g in json.loads(run("oku")[1])["guests"]])
+
         print("-- silme")
         kurulu()
         (b / "iso/baska.iso").write_text("x")
@@ -421,6 +451,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
+                               ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
                                ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=3 calisan=1")):
             rc, ekran = oyna(ad, [], **kw)
             check(f"{ad}: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT " + bekle in ekran) if rc == 0 else (rc, ekran[-900:]))
