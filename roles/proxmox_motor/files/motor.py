@@ -1,4 +1,4 @@
-# Proxmox motoru: konukları (VM, CT) okur, güç durumunu ve boyutunu değiştirir, Ubuntu VM'i ve container açar, kurulumu tamamlar, KeyLab'ın açtığını siler, snapshot ve yedek alır, geri yükler.
+# Proxmox motoru: konukları (VM, CT) okur, güç durumunu ve boyutunu değiştirir, Ubuntu VM'i ve container açar, kurulumu tamamlar, KeyLab'ın açtığını siler, snapshot ve yedek alır, geri yükler, Ubuntu ISO'su indirir.
 # Şema ve kurallar: docs/sema.md. Betik ve isteği (ISTEK, JSON metni) stdin'den gelir: parola ne komut satırında ne günlükte görünür.
 import base64
 import hashlib
@@ -10,9 +10,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 KOK = os.environ.get("MOTOR_ROOT", "")            # yalnız test
 ETIKET, VG, GB, SEMA = {"vm": "keylab-vm", "ct": "keylab-ct"}, "sistem", 1024 ** 3, 1
+ISO_KAYNAK = os.environ.get("MOTOR_UBUNTU", "https://releases.ubuntu.com")   # ortam değişkeni yalnız testte; ansible çevreyi taşımaz
 UZUN = 12 * 3600                                  # yedek ve geri yükleme: büyük disk saatler sürebilir
 KOMUT = {"vm": ("qemu", "qm"), "ct": ("lxc", "pct")}        # tür → (API yolu, komut); yeni iş iki türde de buradan geçer
 os.environ["LC_ALL"] = "C"
@@ -83,6 +85,74 @@ def anahtar_izi(satir):
         return "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(f[1], validate=True)).digest()).decode().rstrip("=")
     except (IndexError, ValueError):
         return ""
+
+
+def depo_listesi():
+    """Genel bakış için bütün depolar; etkin olmayanlar dahil."""
+    return [{"name": str(s["storage"]), "type": temiz(s.get("type", "")), "active": bool(s.get("active")), "free": int(s.get("avail") or 0) // GB, "total": int(s.get("total") or 0) // GB,
+             "iso": bool(s.get("active")) and "iso" in str(s.get("content", "")).split(",")}
+            for s in api("/nodes/%s/storage" % dugum()) if DEPO.fullmatch(str(s.get("storage", "")))]
+
+
+def sunucu_durumu():
+    """Son ölçüm (Proxmox kendisi birkaç saniyede bir ölçer); alınamazsa None, okumanın gerisi sürer."""
+    try:
+        n = next(n for n in api("/nodes") if n.get("node") == dugum())
+        surum = api("/nodes/%s/version" % dugum()).get("version", "")
+        yuzde = round(min(1.0, max(0.0, float(n.get("cpu") or 0))) * 100)
+    except (Hata, StopIteration, TypeError, ValueError, AttributeError):
+        return None
+    return {"cpu": yuzde, "memory": tam(n.get("maxmem")) // 1024 ** 2, "memoryUsed": tam(n.get("mem")) // 1024 ** 2, "disk": tam(n.get("maxdisk")) // GB, "diskUsed": tam(n.get("disk")) // GB, "uptime": tam(n.get("uptime")), "version": temiz(surum)}
+
+
+def gorevler():
+    """Proxmox'un son görevleri, yeniden eskiye; durumu boş olan sürüyordur."""
+    try:
+        hepsi = api("/nodes/%s/tasks" % dugum(), "--source", "all", "--limit", "30")
+    except Hata:
+        return []
+    r = [{"type": temiz(g.get("type", "")), "id": temiz(g.get("id", "")), "user": temiz(g.get("user", "")), "start": tam(g.get("starttime")), "end": tam(g.get("endtime")), "status": temiz(g.get("status") or "")} for g in hepsi]
+    return sorted(r, key=lambda g: -g["start"])
+
+
+def iso_bul(surum):
+    """→ (dosya adı, SHA256): sürümün en yeni Ubuntu Server ISO'su, Ubuntu'nun özet listesinden (TLS doğrulanır)"""
+    if not re.fullmatch(r"(?:2[4-9]|[3-9][0-9])\.04", surum):
+        raise Hata("Ubuntu sürümü anlaşılamadı: %s" % temiz(surum)[:20])
+    vekil = re.search(r"^http_proxy:\s*(\S+)", oku_dosya("/etc/pve/datacenter.cfg"), re.M)        # indirmeyi yapan Proxmox da bunu kullanır
+    acici = urllib.request.build_opener(*([urllib.request.ProxyHandler({"http": vekil.group(1), "https": vekil.group(1)})] if vekil else []))
+    try:
+        with acici.open("%s/%s/SHA256SUMS" % (ISO_KAYNAK, surum), timeout=30) as y:
+            metin = y.read(65536).decode("ascii", "replace")
+    except (OSError, ValueError) as e:
+        raise Hata("Ubuntu'nun indirme sayfasına ulaşılamadı: %s. Hiçbir şey indirilmedi." % temiz(getattr(e, "reason", e)))
+    adlar = re.findall(r"^([0-9a-f]{64}) [ *](ubuntu-(%s(?:\.[0-9]{1,2}){0,2})-live-server-amd64\.iso)$" % re.escape(surum), metin, re.M)
+    if not adlar:
+        raise Hata("Ubuntu %s için Server ISO'su bulunamadı. Hiçbir şey indirilmedi." % surum)
+    ozet, ad, _ = max(adlar, key=lambda a: [int(x) for x in a[2].split(".")])
+    return ad, ozet
+
+
+def iso_indir(i):
+    surum, depo = str(i.get("iso", "")), str(i.get("depo", ""))
+    yer = next((d for d in depo_listesi() if d["name"] == depo and d["iso"]), None)
+    if not yer:
+        raise Hata("Depo etkin değil ya da ISO tutamıyor: %s" % temiz(depo)[:80])
+    ad, ozet = iso_bul(surum)
+    birim = "%s:iso/%s" % (depo, ad)
+
+    def var():
+        return any(str(x.get("volid", "")) == birim for x in api("/nodes/%s/storage/%s/content" % (dugum(), depo), "--content", "iso"))
+    if var():
+        print("%s zaten var." % birim)
+        return
+    if yer["free"] < 4:
+        raise Hata("%s deposunda %d GB boş; ISO için en az 4 GB gerekir." % (depo, yer["free"]))
+    rc, out, err = kos("pvesh", "create", "/nodes/%s/storage/%s/download-url" % (dugum(), depo), "--content", "iso", "--filename", ad, "--url", "%s/%s/%s" % (ISO_KAYNAK, surum, ad),
+                       "--checksum", ozet, "--checksum-algorithm", "sha256", sure=4 * 3600)
+    if rc or not var():                                                             # özet tutmazsa Proxmox dosyayı yerine koymaz
+        raise Hata("%s: %s" % (ad, sebep(err if err.strip() else out)))
+    print("%s indirildi, özeti Ubuntu'nunkiyle aynı." % birim)
 
 
 def depolar():
@@ -817,12 +887,12 @@ def oku():
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
-                      "backups": yedekler(o["yedek"]), "guests": r}, ensure_ascii=False))
+                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "guests": r}, ensure_ascii=False))
 
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
-    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
+    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):

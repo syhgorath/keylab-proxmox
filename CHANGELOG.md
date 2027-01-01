@@ -10,6 +10,8 @@ KeyLab 4.0.18 ya da üstü gerekir.
 
 ### Eklendi
 - **Liste (`status`):** Proxmox'taki sanal makineler ve container'lar; durumları, işlemci, bellek, disk, çalışma süresi. Hiçbir şeyi değiştirmez.
+- **Genel durum:** aynı okumada sunucunun işlemci, bellek ve disk kullanımı, depoların doluluğu ve Proxmox'un son görevleri.
+- **ISO indirme (`iso_download`):** en yeni Ubuntu Server ISO'sunu seçilen depoya indirir, özetini doğrular.
 - **Güç (`power`):** VM ya da container'ı başlatma, kapatma, yeniden başlatma, zorla durdurma.
 - **Boyut (`resize`):** VM ve container'ın işlemci çekirdeğini ve belleğini değiştirme, diskini büyütme. Çalışan VM'de işlemci ve bellek yeniden başlatınca geçerli olur.
 - **Snapshot (`snapshot`, `snapshot_rollback`, `snapshot_delete`):** VM ve container'da snapshot alma, geri dönme, silme. Çalışan konuk geri dönüşten sonra yeniden başlatılır. Geri dönme, sunucu adı yazılarak onaylanır.

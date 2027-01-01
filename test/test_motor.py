@@ -37,8 +37,14 @@ if me == "genisoimage":
     shutil.copytree(a[-1], b + "/icerik", dirs_exist_ok=True); open(a[a.index("-o") + 1], "w").write("ISO"); bit()
 if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
+if me == "pvesh" and a[0] == "create":
+    if s.get("indirhata"): print("TASK ERROR: checksum mismatch"); bit()
+    s["iso"].append(a[1].split("/")[4] + ":iso/" + a[a.index("--filename") + 1]); bit("UPID:x")
 if me == "pvesh":
     p = a[1]
+    if p == "/nodes": ol("yok") if s.get("durumsuz") else bit([{"node": "baska", "cpu": 1}, {"node": "pve", "cpu": 0.126, "mem": 2 * 1024 ** 3, "maxmem": 16 * 1024 ** 3, "disk": 9 * 1024 ** 3, "maxdisk": 90 * 1024 ** 3, "uptime": 777}])
+    if p.endswith("/version"): bit({"version": "9.1.1", "release": "9.1"})
+    if p.endswith("/tasks"): ol("yok") if s.get("durumsuz") else bit([{"type": "vzdump", "id": "101", "user": "root@pam", "starttime": 50, "endtime": 60, "status": "job errors"}, {"type": "qmstart", "id": "101", "user": "root@pam", "starttime": 90}])
     if p == "/cluster/nextid":
         if "--vmid" in a: bit(rc=2 if a[a.index("--vmid") + 1] in {**V, **C} else 0)
         bit(105)
@@ -116,7 +122,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
     (b / "proc/cpuinfo").write_text("processor\t: 0\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n")
-    env = {**os.environ, "B": str(b), "MOTOR_ROOT": str(b), "MOTOR_DUGUM": "pve", "MOTOR_BEKLE": "0", "TMPDIR": str(b), "PATH": f"{b / 'bin'}:/usr/bin:/bin"}
+    env = {**os.environ, "B": str(b), "MOTOR_ROOT": str(b), "MOTOR_DUGUM": "pve", "MOTOR_BEKLE": "0", "TMPDIR": str(b), "PATH": f"{b / 'bin'}:/usr/bin:/bin", "MOTOR_UBUNTU": (b / "ubuntu").as_uri()}
 
     def setup(**kw):
         shutil.rmtree(b / "iso", ignore_errors=True)
@@ -150,7 +156,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesh create|pvesm free|(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -177,6 +183,35 @@ with tempfile.TemporaryDirectory() as tmp:
               [(g["kind"], g["id"], g["name"], g["running"], g["cores"], g["memory"], g["memoryUsed"], g["disk"], g["uptime"]) for g in o["guests"]])
         check("KeyLab'ın açmadığı konuk (etiketi taşısa da CT) bizim sayılmaz", [(False, ""), (False, "")], [(g["mine"], g["stage"]) for g in o["guests"]])
         check("okuma hiçbir şey değiştirmez", [], degistirdi())
+
+        check("genel durum", {"cpu": 13, "memory": 16384, "memoryUsed": 2048, "disk": 90, "diskUsed": 9, "uptime": 777, "version": "9.1.1"}, o["node"])
+        check("bütün depolar, etkin olmayan dahil", [("local", True, 9, 20, True), ("local-lvm", True, 200, 300, False), ("nfs", False, 900, 900, False)], [(d["name"], d["active"], d["free"], d["total"], d["iso"]) for d in o["storages"]])
+        check("görevler yeniden eskiye; sürenin durumu boş", [("qmstart", 90, 0, ""), ("vzdump", 50, 60, "job errors")], [(g["type"], g["start"], g["end"], g["status"]) for g in o["tasks"]])
+        setup(durumsuz=True)
+        rc, out, err = run("oku")
+        check("genel durum alınamazsa okumanın gerisi sürer", (0, None, [], 2), (lambda o: (rc, o["node"], o["tasks"], len(o["guests"])))(json.loads(out)))
+
+        print("-- ISO indirme")
+        (b / "ubuntu/26.04").mkdir(parents=True, exist_ok=True)
+        sums = b / "ubuntu/26.04/SHA256SUMS"
+        liste = "".join("%s *ubuntu-%s-amd64.iso\n" % (h * 64, x) for h, x in (("a", "26.04-live-server"), ("b", "26.04.2-live-server"), ("c", "26.04.10-live-server"), ("d", "26.04.11-desktop")))
+        sums.write_text(liste)
+        yeni = "ubuntu-26.04.10-live-server-amd64.iso"
+        setup()
+        rc, out, err = run("isoindir", iso="26.04", depo="local")
+        check("en yeni ara sürüm, Ubuntu'nun özetiyle iner", (0, True, True, True), (rc, "--filename " + yeni in calls(), "--checksum " + "c" * 64 + " --checksum-algorithm sha256" in calls(), "local:iso/" + yeni in state()["iso"]) if rc == 0 else (rc, out, err))
+        (b / "cagri").write_text("")
+        check("var olan ISO yeniden inmez", (0, True, []), (lambda x: (x[0], "zaten var" in x[1], degistirdi()))(run("isoindir", iso="26.04", depo="local")))
+        setup(indirhata=True)
+        check("özet tutmazsa (Proxmox 0 ile dönse de) hata", (1, True), (lambda x: (x[0], "checksum mismatch" in x[2]))(run("isoindir", iso="26.04", depo="local")))
+        az = [{"storage": "local", "active": 1, "content": "iso", "avail": 3 * GIB, "total": 20 * GIB}]
+        for ad, kw, st, icerik, aranan in (("depo ISO tutamaz", {"depo": "local-lvm"}, {}, liste, "ISO tutamıyor"), ("etkin olmayan depo", {"depo": "nfs"}, {}, liste, "etkin değil"), ("yer yok", {}, {"depo": az}, liste, "3 GB boş"), ("sürüm değil", {"iso": "../26.04"}, {}, liste, "anlaşılamadı"),
+                                           ("eski sürüm", {"iso": "22.04"}, {}, liste, "anlaşılamadı"), ("sayfa yok", {"iso": "28.04"}, {}, liste, "ulaşılamadı"), ("listede yok", {}, {}, "a" * 64 + " *../ubuntu-26.04-live-server-amd64.iso\n", "bulunamadı"), ("bozuk özet", {}, {}, "a" * 63 + " *ubuntu-26.04-live-server-amd64.iso\n", "bulunamadı")):
+            setup(**st)
+            sums.write_text(icerik)
+            rc, out, err = run("isoindir", **{"iso": "26.04", "depo": "local", **kw})
+            check(f"ISO reddi: {ad}", (1, True, []), (rc, aranan in err and "Traceback" not in err, degistirdi()) if aranan in err else (rc, err))
+        sums.write_text(liste)
 
         print("-- açma")
         setup()
@@ -500,6 +535,8 @@ with tempfile.TemporaryDirectory() as tmp:
                         os.write(fd, (girdi.pop(0) + "\n").encode())
             return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), ekran
 
+        (b / "ubuntu/26.04").mkdir(parents=True, exist_ok=True)
+        (b / "ubuntu/26.04/SHA256SUMS").write_text("a" * 64 + " *ubuntu-26.04.1-live-server-amd64.iso\n")
         setup()
         rc, ekran = oyna("vm-olustur.yml", [PAROLA, PAROLA], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
         check("oluşturma: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_create konuk=3 calisan=2 tamamlanacak=0" in ekran) if rc == 0 else (rc, ekran[-1500:]))
@@ -519,6 +556,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
+                               ("iso-indir.yml", {"proxmox_iso": "26.04", "proxmox_store": "local"}, "proxmox.iso_download konuk=4"),
                                ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=3 calisan=1")):
             rc, ekran = oyna(ad, [], **kw)
             check(f"{ad}: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT " + bekle in ekran) if rc == 0 else (rc, ekran[-900:]))

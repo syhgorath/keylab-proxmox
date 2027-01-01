@@ -15,6 +15,9 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `backups[]` | yedekler, yeniden eskiye: `vol` (Proxmox'taki adı), `kind`, `guest` (numara), `time` (Unix sn), `size` (MB), `note` (ilk satır), `protected` |
 | `templates[]` | container şablonları (Debian 12+, Ubuntu 22.04+; standard, amd64): `name`, `ready` (sunucuya indirilmiş mi) |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
+| `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
+| `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi) |
+| `tasks[]` | Proxmox'un son 30 görevi, yeniden eskiye: `type`, `id`, `user`, `start`, `end` (Unix sn; sürüyorsa 0), `status` (`OK`, `WARNINGS: n`, hata metni; sürüyorsa boş) |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
 Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`, `broken`: yarım kalmış container), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
@@ -59,6 +62,10 @@ Boşlukla ayrılmış, hepsi gerekli çiftler: `no ad kullanici cekirdek bellek 
 Sıra: istek denetlenir → parola terminalde iki kez sorulur → şablon yoksa `pveam download` ile iner (özetini Proxmox doğrular) → yetkisiz (unprivileged), `nesting=1`, DHCP'li container `keylab-ct` etiketiyle açılır ve başlatılır → içinde sudo yetkili kullanıcı, parola ve SSH anahtarı kurulur; SSH'ta parola ve root girişi kapatılır. Şablonda sudo yoksa (Debian) apt ile kurulur, bunun için container'ın internete çıkması gerekir. Adımlardan biri düşerse container `broken` görünür; silinip yeniden açılır.
 
 Parola özeti `pct exec`'in stdin'inden gider, sunucunun komut satırlarında görünmez.
+
+## ISO indirme: `proxmox_iso`
+
+Ubuntu sürümü (`26.04`, `24.04`); depo `proxmox_store`. Dosya adı ve SHA256 özeti `https://releases.ubuntu.com/<sürüm>/SHA256SUMS`'tan okunur, en yeni ara sürüm seçilir. İndirmeyi ve özet denetimini Proxmox yapar (`download-url`); özeti tutmayan dosya yerine konmaz. Dosya zaten varsa bir şey yapılmaz, depoda 4 GB'tan az yer varsa durulur. Başka bir adres verilemez.
 
 ## Snapshot: `proxmox_snapshot`
 
