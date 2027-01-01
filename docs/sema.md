@@ -69,6 +69,8 @@ Parola özeti `pct exec`'in stdin'inden gider, sunucunun komut satırlarında g�
 
 Ubuntu sürümü (`26.04`, `24.04`); depo `proxmox_store`. Dosya adı ve SHA256 özeti `https://releases.ubuntu.com/<sürüm>/SHA256SUMS`'tan okunur, en yeni ara sürüm seçilir. İndirmeyi ve özet denetimini Proxmox yapar (`download-url`); özeti tutmayan dosya yerine konmaz. Dosya zaten varsa bir şey yapılmaz, depoda 4 GB'tan az yer varsa durulur. Başka bir adres verilemez.
 
+`iso_delete` aynı değişkende silinecek ISO'yu alır (`isos[]`'tan: `local:iso/ubuntu-26.04-live-server-amd64.iso`) ve `pvesm free` ile siler. Yalnız Ubuntu Server ISO'su silinir. Proxmox silerken kullanımına bakmadığı için önce bütün VM ayarları, kümedeki öbür sunucularınki de, taranır: ISO takılıysa, bekleyen değişiklikte ya da bir snapshot'ta geçiyorsa silinmez.
+
 ## Snapshot: `proxmox_snapshot`
 
 `proxmox_snapshot` snapshot'ın adıdır: harfle başlar, 2-40 karakter, harf, rakam, `-` ve `_`; `current`, `pending` ve `vzdump` Proxmox'undur. Üç eylem de VM'de ve CT'de, KeyLab'ın açmadığı konuklarda da çalışır.
