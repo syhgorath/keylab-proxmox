@@ -1,6 +1,6 @@
 # proxmox
 
-[KeyLab](https://github.com/syhgorath/keylab) için Proxmox VE paketi: sanal makineleri (VM) ve container'ları (CT) KeyLab'dan görmek, açıp kapatmak ve Ubuntu Server VM'i kurmak. Proxmox'un kendi komutlarını (`pvesh`, `qm`, `pct`) SSH üzerinden çalıştırır; API anahtarı ya da ek servis gerekmez.
+[KeyLab](https://github.com/syhgorath/keylab) için Proxmox VE paketi: sanal makineleri (VM) ve container'ları (CT) KeyLab'dan görmek, açıp kapatmak, snapshot'larını yönetmek ve Ubuntu Server VM'i kurmak. Proxmox'un kendi komutlarını (`pvesh`, `qm`, `pct`) SSH üzerinden çalıştırır; API anahtarı ya da ek servis gerekmez.
 
 > Bağımsız bir projedir. Proxmox, Proxmox Server Solutions GmbH'nin tescilli markasıdır; bu paketin o şirketle bağı yoktur.
 
@@ -18,6 +18,9 @@
 | `power` | değiştirir | e/h | tek konuğu başlatır, kapatır, yeniden başlatır ya da zorla durdurur |
 | `vm_create` | değiştirir | e/h | yeni Ubuntu VM'i açar, kurulumu başlatır |
 | `vm_finish` | değiştirir | e/h | kurulan VM'i doğrular, ISO'ları çıkarır |
+| `snapshot` | değiştirir | e/h | konuğun disklerinin ve ayarlarının o anki hâlini saklar |
+| `snapshot_rollback` | **geri alınamaz** | sunucu adı yazılır | konuğu snapshot'taki hâline döndürür |
+| `snapshot_delete` | değiştirir | e/h | tek snapshot'ı siler |
 | `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM'i diskleriyle siler |
 
 Kurallar, istek biçimleri ve çıktı: [docs/sema.md](docs/sema.md).

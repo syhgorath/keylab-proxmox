@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Proxmox motoru: okuma, güç, açma, tamamlama, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+"""Proxmox motoru: okuma, güç, açma, tamamlama, snapshot, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
 import json
 import os
 import pty
@@ -52,6 +52,9 @@ if me in ("qm", "pct") and a[0] in ("start", "stop", "shutdown", "reboot", "dest
     k = V if me == "qm" else C
     if a[0] == "destroy": del k[a[1]]; bit()
     k[a[1]]["status"] = "running" if a[0] in ("start", "reboot") else "stopped"; bit()
+if me in ("qm", "pct") and a[0] in ("snapshot", "rollback", "delsnapshot"):
+    if s.get("snaphata"): ol(s["snaphata"])
+    bit()
 if me == "qm":
     n = a[2] if a[0] == "guest" else a[1]
     if a[0] == "create":
@@ -78,7 +81,7 @@ def lsblk(**x):
 
 with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
-    for d in ("bin", "etc/pve", "dev", "proc"):
+    for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
     for n in ("pvesh", "pvesm", "qm", "pct", "genisoimage", "openssl"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
@@ -117,7 +120,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(qm|pct) (create|start|set|destroy|stop|shutdown|reboot)", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(qm|pct) (create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot)", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     print("-- okuma")
     setup()
@@ -266,6 +269,32 @@ with tempfile.TemporaryDirectory() as tmp:
     check("kapanmayan VM'de zorla durdurma önerilir", (1, True), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="shutdown")))
     check("zorla durdurma hatasında önerilmez", (1, False), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="stop")))
 
+    print("-- snapshot")
+    conf = "#aciklama [sahte]\ncores: 2\nparent: son\n\n[PENDING]\ncores: 4\n\n[ilk]\n#snaptime: 9\ncores: 2\nsnaptime: 100\n\n[son]\nparent: ilk\nsnaptime: 200\nvmstate: local-lvm:vm-101-state-son\n\n[yarim]\nsnapstate: delete\nsnaptime: 150\n\n[vzdump]\nsnaptime: 300\n\n[special:cloudinit]\nsnaptime: 400\n"
+    (b / "etc/pve/qemu-server/101.conf").write_text(conf)
+    (b / "etc/pve/lxc/102.conf").write_text("arch: amd64\n\n[temiz]\nsnaptime: 50\n")
+    setup()
+    o = {g["id"]: g["snapshots"] for g in json.loads(run("oku")[1])["guests"]}
+    check("snapshot'lar yeniden eskiye; Proxmox'un kendi bölümleri listelenmez", [("son", 200, True, True), ("yarim", 150, False, False), ("ilk", 100, False, True)], [(s["name"], s["time"], s["ram"], s["ready"]) for s in o["101"]])
+    check("CT'de de", [{"name": "temiz", "time": 50, "ram": False, "ready": True}], o["102"])
+    for ad, is_, k, snap, komut in (("alma", "al", "vm 101 eski", "yeni-1", "qm snapshot 101 yeni-1"), ("çalışan konuk dönüşten sonra başlatılır", "don", "vm 101 eski", "ilk", "qm rollback 101 ilk --start 1"), ("yarım kalan silinebilir", "snapsil", "vm 101 eski", "yarim", "qm delsnapshot 101 yarim"),
+                                   ("CT alma", "al", "ct 102 dns", "x_2", "pct snapshot 102 x_2"), ("kapalı CT kapalı kalır", "don", "ct 102 dns", "temiz", "pct rollback 102 temiz"), ("CT silme", "snapsil", "ct 102 dns", "temiz", "pct delsnapshot 102 temiz")):
+        setup()
+        rc, out, err = run(is_, konuk=k, snapshot=snap)
+        check(ad, (0, True, [komut]), (rc, snap in out, degistirdi()))
+    for is_, k, snap, kotu in (("al", "vm 101 eski", "ilk", "zaten var"), ("don", "vm 101 eski", "yok", "snapshot yok"), ("snapsil", "vm 101 eski", "temiz", "snapshot yok"), ("don", "vm 101 eski", "yarim", "yarım kalmış"), ("al", "vm 101 baska", "yeni", "adı artık"),
+                               *[("al", "vm 101 eski", x, "Snapshot adı") for x in ("", "a", "1a", "--start", "a b", "a;id", "a" * 41, "ad\n", "Current", "vzdump", "PENDING")], ("don", "vm 101 eski", "--start", "Snapshot adı")):
+        setup()
+        rc, out, err = run(is_, konuk=k, snapshot=snap)
+        check(f"snapshot reddi: {is_} {snap!r}", (1, True, []), (rc, kotu in err and "Traceback" not in err, degistirdi()))
+    for hata, is_, bekle in (("snapshot feature is not available", "al", "depo snapshot desteklemiyor"), ("can't rollback, 'ilk' is not most recent snapshot on 'x'", "don", "yalnız en yeni"), ("VM is locked (backup)", "al", "locked (backup)")):
+        setup(snaphata=hata)
+        rc, out, err = run(is_, konuk="vm 101 eski", snapshot="yeni" if is_ == "al" else "ilk")
+        check(f"Proxmox'un nedeni görünür: {hata}", (1, True), (rc, bekle in err))
+    setup()
+    run("kur")
+    check("kurulumu bitmemiş VM'de alınmaz", (1, True, False), (lambda x: (x[0], "kurulumu tamamlayın" in x[2], "qm snapshot" in calls()))(run("al", snapshot="yeni")))
+
     print("-- silme")
     kurulu()
     (b / "iso/baska.iso").write_text("x")
@@ -325,7 +354,8 @@ with tempfile.TemporaryDirectory() as tmp:
     rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
     check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
 
-    for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=2 calisan=1")):
+    for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
+                           ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=2 calisan=1")):
         rc, ekran = oyna(ad, [], **kw)
         check(f"{ad}: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT " + bekle in ekran) if rc == 0 else (rc, ekran[-900:]))
 

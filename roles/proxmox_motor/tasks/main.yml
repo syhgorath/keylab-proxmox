@@ -1,11 +1,11 @@
-# Motorun tek giriş noktası: proxmox_is = oku | denetle | kur | bitir | guc | sil. Varsayılan salt okunurdur.
+# Motorun tek giriş noktası: proxmox_is = oku | denetle | kur | bitir | guc | sil | al | don | snapsil. Varsayılan salt okunurdur.
 # İstek stdin'de betiğin başına eklenir, görev no_log'dur: parola komut satırına, çıktıya ve sunucunun günlüğüne yazılmaz. Nedenler ayrı görevde gösterilir.
-- name: "Proxmox: {{ {'oku': 'read', 'denetle': 'check the request (nothing is written)', 'kur': 'create and start', 'bitir': 'finish the installation', 'guc': 'change the power state', 'sil': 'delete'}[proxmox_is | default('oku')] }}"
+- name: "Proxmox: {{ {'oku': 'read', 'denetle': 'check the request (nothing is written)', 'kur': 'create and start', 'bitir': 'finish the installation', 'guc': 'change the power state', 'sil': 'delete', 'al': 'take a snapshot', 'don': 'roll back', 'snapsil': 'delete the snapshot'}[proxmox_is | default('oku')] }}"
   ansible.builtin.command:
     argv: [python3, -I, '-']
     stdin: |-
       ISTEK = {{ {'is': proxmox_is | default('oku'), 'istek': proxmox_vm_spec | string, 'anahtar': proxmox_vm_key | string, 'konuk': proxmox_guest | string,
-                  'guc': proxmox_power | string, 'parola': proxmox_password | default('', true) | string} | to_json | to_json }}
+                  'guc': proxmox_power | string, 'snapshot': proxmox_snapshot | string, 'parola': proxmox_password | default('', true) | string} | to_json | to_json }}
       {{ lookup('ansible.builtin.file', 'motor.py') }}
   register: proxmox_raw
   changed_when: proxmox_is | default('oku') not in ['oku', 'denetle'] and proxmox_raw.rc | default(1) == 0
@@ -14,7 +14,7 @@
 
 - name: "Proxmox: stop with the reason"
   ansible.builtin.fail:
-    msg: "{{ {'oku': 'Proxmox okunamadı', 'denetle': 'Hiçbir şey yapılmadı', 'kur': 'Kurulamadı', 'bitir': 'Tamamlanamadı', 'guc': 'Yapılamadı', 'sil': 'Silinmedi'}[proxmox_is | default('oku')] }}: {{ proxmox_raw.stderr | default(proxmox_raw.msg | default(''), true) | trim }}"
+    msg: "{{ {'oku': 'Proxmox okunamadı', 'denetle': 'Hiçbir şey yapılmadı', 'kur': 'Kurulamadı', 'bitir': 'Tamamlanamadı', 'guc': 'Yapılamadı', 'sil': 'Silinmedi', 'al': 'Snapshot alınamadı', 'don': 'Geri dönülemedi', 'snapsil': 'Snapshot silinemedi'}[proxmox_is | default('oku')] }}: {{ proxmox_raw.stderr | default(proxmox_raw.msg | default(''), true) | trim }}"
   when: proxmox_raw.rc | default(1) != 0
 
 - name: "Proxmox: show what happened"

@@ -14,7 +14,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
-Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
+Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
 
 ## Hedef: `proxmox_guest`
 
@@ -41,6 +41,16 @@ Sıra: istek denetlenir (bir şey yazılmaz) → parola terminalde iki kez sorul
 
 `vm_finish` VM'i açar, kurulan bölümleri içeriden görür, ancak ondan sonra ISO'ları çıkarır ve ayar ISO'sunu siler.
 
+## Snapshot: `proxmox_snapshot`
+
+`proxmox_snapshot` snapshot'ın adıdır: harfle başlar, 2-40 karakter, harf, rakam, `-` ve `_`; `current`, `pending` ve `vzdump` Proxmox'undur. Üç eylem de VM'de ve CT'de, KeyLab'ın açmadığı konuklarda da çalışır.
+
+- `snapshot`: `qm|pct snapshot`. Bellek kaydedilmez, konuk kapanmaz. Kurulumu tamamlanmamış KeyLab VM'inde alınmaz: o snapshot silinecek ayar ISO'suna bağlı kalırdı.
+- `snapshot_rollback`: `qm|pct rollback`. Snapshot'tan sonraki değişiklikler silinir. Çalışan konuk durdurulur ve dönüşten sonra yeniden başlatılır (`--start 1`); kapalı olan kapalı kalır, belleği de kayıtlı snapshot'ı Proxmox kendisi başlatır.
+- `snapshot_delete`: `qm|pct delsnapshot`.
+
+Deponun snapshot desteklemesi gerekir (LVM-thin, ZFS, qcow2 destekler). ZFS'te yalnız en yeni snapshot'a dönülür. Snapshot yedek değildir: konukla aynı depoda durur.
+
 ## Silme: `delete`
 
 Yalnız `keylab-vm` etiketli, **kapalı** VM silinir (`qm destroy --purge`): diskleri ve snapshot'ları gider, alınmış yedeklere dokunulmaz. Proxmox'ta korumalı işaretlenen VM silinmez. Container silinmez.
@@ -50,4 +60,4 @@ Yalnız `keylab-vm` etiketli, **kapalı** VM silinir (`qm destroy --purge`): dis
 - Yeni VM yalnız Ubuntu Server amd64, UEFI, tek disk, DHCP; kümede açılmaz.
 - Ayar ISO'su `vm_finish` koşana kadar depoda durur ve parola özetini içerir (yalnız root okur).
 - `keylab-vm` etiketli bir VM Proxmox'ta kopyalanırsa kopya da KeyLab'ın sayılır.
-- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; güç, silme ve tek bölümlü kurulum henüz yalnız sahte komutlarla.
+- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, snapshot ve tek bölümlü kurulum henüz yalnız sahte komutlarla.

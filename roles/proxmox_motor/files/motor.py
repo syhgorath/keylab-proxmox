@@ -1,4 +1,4 @@
-# Proxmox motoru: konukları (VM, CT) okur, güç durumunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler.
+# Proxmox motoru: konukları (VM, CT) okur, güç durumunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler, snapshot alır, geri döner.
 # Şema ve kurallar: docs/sema.md. Betik ve isteği (ISTEK, JSON metni) stdin'den gelir: parola ne komut satırında ne günlükte görünür.
 import base64
 import hashlib
@@ -24,6 +24,7 @@ KOPRU = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,14}")
 ISO = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}:iso/[A-Za-z0-9_.+-]{1,200}\.iso")
 UBUNTU = re.compile(r"ubuntu-[0-9.]+-live-server-amd64[A-Za-z0-9_.+-]*\.iso")
 ANAHTAR = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]{40,}={0,3})")
+SNAP, SNAP_OZEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,39}"), {"current", "pending", "vzdump"}   # Proxmox'un kendi kullandığı adlar
 # lvm düzeni: (ad, bağlama noktası); EFI (1) ve /boot (2) sabittir. tek düzeni: EFI (512 MB) + kök.
 BOLUM = [("root", "/"), ("var", "/var"), ("log", "/var/log"), ("audit", "/var/log/audit"), ("vartmp", "/var/tmp"), ("home", "/home"), ("swap", "")]
 SABIT = 3
@@ -324,6 +325,55 @@ def sil(i):
     print("%s (%s) diskleriyle birlikte silindi. Alınmış yedeklere dokunulmadı." % (m.get("name"), no))
 
 
+def snapshotlar(tur, no):
+    """→ [{name, time, ram, ready}], yeniden eskiye. Ayar dosyasından okunur: pvesh konuk başına ayrı çağrı isterdi."""
+    r, s = [], None
+    for satir in oku_dosya("/etc/pve/%s/%s.conf" % ({"vm": "qemu-server", "ct": "lxc"}[tur], no)).splitlines():
+        m, (k, _, deger) = re.fullmatch(r"\[(.+)\]\s*", satir), satir.partition(":")
+        if m:
+            s = {"name": m.group(1), "time": 0, "ram": False, "ready": True} if snap_adi(m.group(1)) else None
+            r += [s] if s else []
+        elif s and k == "snaptime":
+            s["time"] = tam(deger)
+        elif s and k == "vmstate":
+            s["ram"] = True
+        elif s and k == "snapstate":                                                # yarım kalmış alma ya da silme
+            s["ready"] = False
+    return sorted(r, key=lambda x: -x["time"])
+
+
+def snap_adi(ad):
+    return bool(SNAP.fullmatch(ad)) and ad.lower() not in SNAP_OZEL
+
+
+def snapshot(i):
+    """al | don | snapsil; VM ve CT'de aynı yol."""
+    tur, no, m = konuk(i)
+    is_, ad, kim, acik = i["is"], str(i.get("snapshot", "")), "%s (%s)" % (m.get("name"), no), m.get("status") == "running"
+    if not snap_adi(ad):
+        raise Hata("Snapshot adı harfle başlamalı; 2-40 karakter, yalnız harf, rakam, - ve _ (current, pending, vzdump olamaz).")
+    var = next((s for s in snapshotlar(tur, no) if s["name"] == ad), None)
+    if is_ == "al":
+        if var:
+            raise Hata("%s: %s adında bir snapshot zaten var." % (kim, ad))
+        if bizim(tur, m) and ayar_isosu(ayar(no), no):                              # ISO sonra silinir: bu snapshot'a dönen VM açılmazdı
+            raise Hata("%s: önce kurulumu tamamlayın." % kim)
+        komut, metin = ["snapshot", no, ad], "snapshot alındı: %s. Bellek kaydedilmedi, yalnız diskler ve ayarlar." % ad
+    elif not var:
+        raise Hata("%s: %s adında bir snapshot yok. Listeyi yeniden okuyun." % (kim, ad))
+    elif is_ == "don":
+        if not var["ready"]:
+            raise Hata("%s: %s yarım kalmış bir snapshot, geri dönülemez." % (kim, ad))
+        komut, metin = ["rollback", no, ad] + (["--start", "1"] if acik else []), "%s snapshot'ına dönüldü." % ad
+    else:
+        komut, metin = ["delsnapshot", no, ad], "%s snapshot'ı silindi; konuğun şimdiki hâli değişmedi." % ad
+    rc, _, err = kos(KOMUT[tur][1], *komut, sure=3600)
+    if rc:
+        ipucu = next((t for k, t in (("feature is not available", " Diskin bulunduğu depo snapshot desteklemiyor."), ("most recent snapshot", " Bu depoda yalnız en yeni snapshot'a dönülür; önce daha yenilerini silin.")) if k in err), "")
+        raise Hata("%s: %s%s" % (kim, sebep(err), ipucu))
+    print("%s: %s" % (kim, metin))
+
+
 def ayar_sil(iso):
     yol = ayar_yolu(iso)
     if os.path.isfile(yol) and not os.path.islink(yol):
@@ -453,7 +503,7 @@ def oku():
     for tur, no, m in konuklar():
         acik = m.get("status") == "running"
         g = {"kind": tur, "id": no, "name": temiz(m.get("name") or ""), "running": acik, "mine": bizim(tur, m), "stage": "", "cores": tam(m.get("cpus")), "memory": tam(m.get("maxmem")) // 1024 ** 2,
-             "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": []}
+             "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no)}
         if g["mine"]:
             c = ayar(no)
             cevap = acik and yanit(no)
@@ -468,7 +518,8 @@ def oku():
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
-    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "sil": lambda: sil(i)}
+    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "sil": lambda: sil(i),
+             **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")}}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

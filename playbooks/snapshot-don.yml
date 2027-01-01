@@ -1,0 +1,17 @@
+# Tek konuğu snapshot'taki hâline döndürür (sonraki değişiklikler gider); sonra yeniden okur.
+- name: Roll back to the snapshot
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Roll back to the snapshot
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: don
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.snapshot_rollback"
