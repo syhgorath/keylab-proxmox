@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "sshpocket_api": 1,
   "name": "Proxmox: sanal makineler ve container'lar",
-  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır; otomatik kurulumla Ubuntu Server VM'i açar ve KeyLab'ın açtığı VM'leri siler.",
+  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır, snapshot'larını yönetir; otomatik kurulumla Ubuntu Server VM'i açar ve KeyLab'ın açtığı VM'leri siler.",
   "runner": "ansible",
   "requires": {
     "control": {
@@ -162,6 +162,90 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.delete"
       }
+    },
+    "snapshot": {
+      "cmd": "ansible-playbook playbooks/snapshot.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_snapshot"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Seçilen konuğun disklerinin ve ayarlarının o anki hâlini saklar; bellek kaydedilmez, konuk kapanmaz.",
+        "Snapshot yedek değildir: aynı depoda durur, disk bozulursa o da gider."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.snapshot"
+      }
+    },
+    "snapshot_rollback": {
+      "cmd": "ansible-playbook playbooks/snapshot-don.yml",
+      "effects": [
+        "changes-config",
+        "destructive"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_snapshot"
+      ],
+      "risk_vars": [],
+      "warnings": [
+        "Konuğun diskleri ve ayarları snapshot'taki hâline döner: sonra yapılan her değişiklik SİLİNİR, geri alınamaz.",
+        "Çalışan konuk durdurulur, dönüş bitince yeniden başlatılır."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.snapshot_rollback"
+      }
+    },
+    "snapshot_delete": {
+      "cmd": "ansible-playbook playbooks/snapshot-sil.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_snapshot"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yalnız seçilen snapshot'ı siler; konuğun şimdiki hâli değişmez. O ana bir daha dönülemez.",
+        "Büyük disklerde uzun sürebilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.snapshot_delete"
+      }
     }
   },
   "vars": [
@@ -190,7 +274,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "power, vm_finish ve delete okur: hedef konuk, `vm 105 web1` biçiminde. Ad tutmazsa dokunulmaz. KeyLab doldurur"
+      "description": "power, vm_finish, delete ve snapshot eylemleri okur: hedef konuk, `vm 105 web1` biçiminde. Ad tutmazsa dokunulmaz. KeyLab doldurur"
     },
     {
       "name": "proxmox_power",
@@ -198,6 +282,13 @@
       "default": "",
       "group": "Proxmox",
       "description": "Yalnız power okur: start, shutdown, reboot ya da stop. KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_snapshot",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "Yalnız snapshot eylemleri okur: snapshot'ın adı (2-40 karakter; harf, rakam, - ve _). KeyLab doldurur"
     }
   ]
 }

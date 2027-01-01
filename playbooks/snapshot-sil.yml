@@ -1,0 +1,17 @@
+# Tek snapshot'ı siler; konuğun şimdiki hâline dokunmaz; sonra yeniden okur.
+- name: Delete the snapshot
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete the snapshot
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: snapsil
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.snapshot_delete"
