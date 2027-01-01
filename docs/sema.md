@@ -15,13 +15,16 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `backups[]` | yedekler, yeniden eskiye: `vol` (Proxmox'taki adı), `kind`, `guest` (numara), `time` (Unix sn), `size` (MB), `note` (ilk satır), `protected` |
 | `templates[]` | container şablonları (Debian 12+, Ubuntu 22.04+; standard, amd64): `name`, `ready` (sunucuya indirilmiş mi) |
 | `networks[]` | ağ köprüleri: `name`, sunucunun o köprüdeki adresi `cidr` ve `gateway` (yoksa boş) |
+| `series` | sunucunun son 24 saati: `cpu[]`, `memory[]`, 30 dakikalık 48 yüzde; ölçüm yoksa -1. Çalışan konuklarda da (en çok 40) aynı alan vardır |
+| `cds[]` | VM'e takılabilen bütün ISO'lar |
+| `schedules[]` | zamanlanmış yedekler: `id`, `on`, `when`, `store`, `guests[]`, `all`, `keep` (son kaç yedek; 0: belirtilmemiş), `next` (Unix sn) |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
 | `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi) |
 | `tasks[]` | Proxmox'un son 30 görevi, yeniden eskiye: `type`, `id`, `user`, `start`, `end` (Unix sn; sürüyorsa 0), `status` (`OK`, `WARNINGS: n`, hata metni; sürüyorsa boş) |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
-Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı), `unused` (KeyLab'ın kurduğu, açık VM'de diskin hiçbir bölüme katılmamış alanı, GB). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`, `broken`: yarım kalmış container), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
+Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı), `onboot` (sunucuyla birlikte başlar), `net`, `gateway`, `bridge` (container'ın ilk ağ kartı; `net` `dhcp` ya da önekli adres), `cd` (VM'e takılı ISO), `disks[]` (ek diskler: `name`, `size` GB, `path`), `unused` (KeyLab'ın kurduğu, açık VM'de diskin hiçbir bölüme katılmamış alanı, GB). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`, `broken`: yarım kalmış container), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
 
 ## Hedef: `proxmox_guest`
 
@@ -70,6 +73,18 @@ Parola özeti `pct exec`'in stdin'inden gider, sunucunun komut satırlarında g�
 Ubuntu sürümü (`26.04`, `24.04`); depo `proxmox_store`. Dosya adı ve SHA256 özeti `https://releases.ubuntu.com/<sürüm>/SHA256SUMS`'tan okunur, en yeni ara sürüm seçilir. İndirmeyi ve özet denetimini Proxmox yapar (`download-url`); özeti tutmayan dosya yerine konmaz. Dosya zaten varsa bir şey yapılmaz, depoda 4 GB'tan az yer varsa durulur. Başka bir adres verilemez.
 
 `iso_delete` aynı değişkende silinecek ISO'yu alır (`isos[]`'tan: `local:iso/ubuntu-26.04-live-server-amd64.iso`) ve `pvesm free` ile siler. Yalnız Ubuntu Server ISO'su silinir. Proxmox silerken kullanımına bakmadığı için önce bütün VM ayarları, kümedeki öbür sunucularınki de, taranır: ISO takılıysa, bekleyen değişiklikte ya da bir snapshot'ta geçiyorsa silinmez.
+
+## Ayar, disk, kopya: `proxmox_setting`
+
+Boşlukla ayrılmış çiftler; yazılmayan değişmez. Kurulumu bitmemiş KeyLab konuğuna dokunulmaz.
+
+- `settings`: `acilis=1|0`; container'da `ip=dhcp` ya da `ip=192.168.1.50/24 gw=192.168.1.1` (`net0`, çalışırken de değişir, doluluk denetimi yeni container'daki gibidir); VM'de `iso=yok` ya da `cds[]`'ten bir ISO.
+- `disk_add`: boyut `proxmox_size`'da (`disk=20`), depo `proxmox_store`'da. Container'da `yol=/mnt/veri` gerekir; klasör boş ya da yok olmalı. VM'de disk boş ve biçimlendirilmemiş gelir.
+- `clone`: `ad=web2`, depo `proxmox_store`'da. Konuk kapalı olmalı. Tam kopyadır. KeyLab'ın kurduğu konuğun kopyası ağ bağlantısı kesik olarak bir kez açılır, içinde `/etc/machine-id`, SSH sunucu anahtarı ve ad yenilenir, kapatılır. Yenilenemezse kopya durur ve uyarı yazılır. KeyLab'ın kurmadığı konuğun içine dokunulmaz.
+
+## Zamanlanmış yedek: `proxmox_schedule`
+
+`backup_schedule`: `gun=her|mon,wed saat=03:00 sakla=7 konuk=hepsi|101,102`, depo `proxmox_store`'da. Proxmox'ta `keylab-<n>` kimlikli görev açılır. `sakla` Proxmox'un `keep-last` kuralıdır: o depodaki korumasız eski yedekleri, elle alınanları da, siler. `backup_schedule_delete` yalnız `keylab-<n>` siler; alınmış yedekler durur.
 
 ## Snapshot: `proxmox_snapshot`
 

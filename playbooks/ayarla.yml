@@ -1,0 +1,17 @@
+# Seçilen konuğun açılış, adres (container) ve ISO (VM) ayarını değiştirir; sonra yeniden okur.
+- name: Change the guest settings
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Change the guest settings
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: ayarla
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.settings"

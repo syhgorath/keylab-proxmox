@@ -1,0 +1,17 @@
+# KeyLab'dan açılan zamanlanmış yedeği siler; sonra yeniden okur.
+- name: Delete the backup schedule
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete the backup schedule
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: zamansil
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.backup_schedule_delete"
