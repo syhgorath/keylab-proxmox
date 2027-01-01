@@ -17,5 +17,5 @@ proxmox_snapshot: ""
 proxmox_backup: ""
 # backup: yedeğin yazılacağı depo; backup_restore: disklerin açılacağı depo; iso_download: ISO'nun ineceği depo
 proxmox_store: ""
-# iso_download: Ubuntu sürümü ("26.04")
+# iso_download: Ubuntu sürümü ("26.04"); iso_delete: silinecek ISO ("local:iso/ubuntu-….iso")
 proxmox_iso: ""

@@ -36,6 +36,9 @@ if me == "openssl":
     open(b + "/openssl", "w").write(sys.stdin.read()); bit("$6$tuz$ozetozet")
 if me == "genisoimage":
     shutil.copytree(a[-1], b + "/icerik", dirs_exist_ok=True); open(a[a.index("-o") + 1], "w").write("ISO"); bit()
+if me == "pvesm" and a[0] == "free" and ":iso/" in a[1]:
+    if s.get("silinmez"): bit(rc=s["silinmez"] - 1)
+    s["iso"].remove(a[1]); bit()
 if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
 if me == "pvesh" and a[0] == "create":
@@ -214,6 +217,30 @@ with tempfile.TemporaryDirectory() as tmp:
         setup(indirhata=True)
         check("özet tutmazsa (Proxmox 0 ile dönse de) hata", (1, True), (lambda x: (x[0], "checksum mismatch" in x[2]))(run("isoindir", iso="26.04", depo="local")))
         az = [{"storage": "local", "active": 1, "content": "iso", "avail": 3 * GIB, "total": 20 * GIB}]
+        UB, qd = "local:iso/ubuntu-26.04-live-server-amd64.iso", b / "etc/pve/qemu-server"
+        setup()
+        rc, out, err = run("isosil", iso=UB)
+        check("kullanılmayan ISO silinir", (0, True, [f"pvesm free {UB}"], False), (rc, "ISO silindi" in out, degistirdi(), UB in state()["iso"]) if rc == 0 else (rc, err))
+        uzak = b / "etc/pve/nodes/obur/qemu-server"
+        uzak.mkdir(parents=True, exist_ok=True)
+        for ad, yer, metin, aranan in (("takılı", qd, f"name: x\nide2: {UB},media=cdrom,size=3G\n", "901 numaralı VM'e takılı"), ("seçeneksiz takılı", qd, f"ide2: {UB}\n", "takılı"), ("kümedeki öbür sunucuda", uzak, f"ide2: {UB},media=cdrom\n", "901 numaralı"),
+                                       ("bekleyen değişiklikte", qd, f"ide2: none\n\n[PENDING]\nide2: {UB},media=cdrom\n", "takılı"), ("snapshot'ta", qd, f"ide2: none\n\n[ilk]\nide2: {UB},media=cdrom\n", "ilk snapshot'ı")):
+            setup()
+            (yer / "901.conf").write_text(metin)
+            rc, out, err = run("isosil", iso=UB)
+            (yer / "901.conf").unlink()
+            check(f"ISO {ad}: silinmez", (1, True, []), (rc, aranan in err, degistirdi()) if aranan in err else (rc, err))
+        setup()
+        (qd / "901.conf").write_text(f"#eski {UB}\nide2: nas:iso/ubuntu-26.04-live-server-amd64.iso,media=cdrom\nide3: {UB}x\n")
+        check("açıklama, başka depo ve benzer ad engel değildir", 0, run("isosil", iso=UB)[0])
+        (qd / "901.conf").unlink()
+        for v in ("", "26.04", "local:iso/debian-13.iso", "local:iso/ubuntu-26.04-desktop-amd64.iso", "local:iso/../" + UB[10:], UB + " x", "local:backup/x.iso", "yok" + UB[5:], UB.replace("26.04", "24.04")):
+            setup()
+            rc, out, err = run("isosil", iso=v)
+            check(f"ISO silme reddi: {v!r}", (1, True, []), (rc, bool(err.strip()) and "Traceback" not in err, degistirdi()))
+        for k in (1, 2):                                                            # 1: Proxmox 0 ile döner ama dosya durur
+            setup(silinmez=k)
+            check(f"silinemezse hata ({k})", (1, True), (lambda x: (x[0], "silindi" not in x[1]))(run("isosil", iso=UB)))
         for ad, kw, st, icerik, aranan in (("depo ISO tutamaz", {"depo": "local-lvm"}, {}, liste, "ISO tutamıyor"), ("etkin olmayan depo", {"depo": "nfs"}, {}, liste, "etkin değil"), ("yer yok", {}, {"depo": az}, liste, "3 GB boş"), ("sürüm değil", {"iso": "../26.04"}, {}, liste, "anlaşılamadı"),
                                            ("eski sürüm", {"iso": "22.04"}, {}, liste, "anlaşılamadı"), ("sayfa yok", {"iso": "28.04"}, {}, liste, "ulaşılamadı"), ("listede yok", {}, {}, "a" * 64 + " *../ubuntu-26.04-live-server-amd64.iso\n", "bulunamadı"), ("bozuk özet", {}, {}, "a" * 63 + " *ubuntu-26.04-live-server-amd64.iso\n", "bulunamadı")):
             setup(**st)
@@ -616,7 +643,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
 
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
-                               ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
+                               ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
                                ("iso-indir.yml", {"proxmox_iso": "26.04", "proxmox_store": "local"}, "proxmox.iso_download konuk=4"),
                                ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=3 calisan=1")):

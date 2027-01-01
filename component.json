@@ -441,6 +441,33 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.iso_download"
       }
+    },
+    "iso_delete": {
+      "cmd": "ansible-playbook playbooks/iso-sil.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_iso"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Seçilen Ubuntu Server ISO'sunu depodan siler. Gerekirse en yeni sürüm yeniden indirilir.",
+        "Bir VM'e takılı ya da bir snapshot'ta kullanılan ISO silinmez."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.iso_delete"
+      }
     }
   },
   "vars": [
@@ -518,7 +545,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "Yalnız iso_download okur: Ubuntu sürümü, örneğin 26.04. KeyLab doldurur"
+      "description": "iso_download okur: Ubuntu sürümü, örneğin 26.04. iso_delete okur: silinecek ISO, örneğin `local:iso/ubuntu-26.04-live-server-amd64.iso`. KeyLab doldurur"
     }
   ]
 }

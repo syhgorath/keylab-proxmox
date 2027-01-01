@@ -157,6 +157,42 @@ def iso_indir(i):
     print("%s indirildi, özeti Ubuntu'nunkiyle aynı." % birim)
 
 
+def iso_kullanan(birim):
+    """ISO'yu kullanan ilk VM'i anlatan cümle (yoksa boş). Proxmox silerken buna bakmaz; ISO'su eksik VM açılmaz."""
+    desen = re.compile(r"[:=\s,]%s(?:,|\s*$)" % re.escape(birim), re.M)
+    for yol in sorted(glob.glob(KOK + "/etc/pve/nodes/*/qemu-server/*.conf") + glob.glob(KOK + "/etc/pve/qemu-server/*.conf")):    # ortak depoyu kümenin öbür sunucuları da kullanır
+        no, baslik = os.path.basename(yol)[:-5], ""
+        for satir in oku_dosya(yol[len(KOK):]).splitlines():
+            m = re.match(r"\[([^\]]+)\]", satir)
+            baslik = m.group(1) if m else baslik
+            if not m and not satir.startswith("#") and desen.search(satir):
+                if baslik and baslik != "PENDING":
+                    return "%s numaralı VM'in %s snapshot'ı bu ISO'yu kullanıyor; önce o snapshot'ı silin." % (no, temiz(baslik)[:40])
+                return "%s numaralı VM'e takılı. Kurulumu sürüyorsa tamamlayın; değilse Proxmox'ta VM'in CD sürücüsünden çıkarın." % no
+    return ""
+
+
+def iso_sil(i):
+    birim = str(i.get("iso", ""))
+    if not ISO.fullmatch(birim) or not UBUNTU.fullmatch(birim.split("/", 1)[1]):
+        raise Hata("Yalnız listedeki Ubuntu Server ISO'ları silinir.")
+    depo = birim.split(":", 1)[0]
+    if not any(d["name"] == depo and d["iso"] for d in depo_listesi()):
+        raise Hata("Depo etkin değil ya da ISO tutamıyor: %s" % depo)
+
+    def var():
+        return any(str(x.get("volid", "")) == birim for x in api("/nodes/%s/storage/%s/content" % (dugum(), depo), "--content", "iso"))
+    if not var():
+        raise Hata("ISO bulunamadı: %s. Yeniden okuyun." % birim)
+    neden = iso_kullanan(birim)
+    if neden:
+        raise Hata(neden)
+    rc, out, err = kos("pvesm", "free", birim, sure=UZUN)
+    if rc or var():
+        raise Hata(sebep(err if err.strip() else out))
+    print("ISO silindi: %s" % birim)
+
+
 def depolar():
     """Etkin depolar: {ad: (içerik türleri, boş GB, toplam GB)}"""
     return {str(s["storage"]): (str(s.get("content", "")).split(","), int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
@@ -992,7 +1028,7 @@ def oku():
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
-    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
+    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
