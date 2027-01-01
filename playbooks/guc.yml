@@ -1,0 +1,17 @@
+# Tek konuğu başlatır, kapatır, yeniden başlatır ya da zorla durdurur; sonra yeniden okur.
+- name: Change the power state
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Change the power state
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: guc
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.power"

@@ -1,0 +1,17 @@
+# KeyLab'ın açtığı, kapalı tek VM'i diskleriyle birlikte siler; sonra yeniden okur. Başka konuğa dokunmaz.
+- name: Delete the virtual machine
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete the virtual machine
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: sil
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.delete"

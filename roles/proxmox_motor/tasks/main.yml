@@ -1,0 +1,66 @@
+# Motorun tek giriş noktası: proxmox_is = oku | denetle | kur | bitir | guc | sil. Varsayılan salt okunurdur.
+# İstek stdin'de betiğin başına eklenir, görev no_log'dur: parola komut satırına, çıktıya ve sunucunun günlüğüne yazılmaz. Nedenler ayrı görevde gösterilir.
+- name: "Proxmox: {{ {'oku': 'read', 'denetle': 'check the request (nothing is written)', 'kur': 'create and start', 'bitir': 'finish the installation', 'guc': 'change the power state', 'sil': 'delete'}[proxmox_is | default('oku')] }}"
+  ansible.builtin.command:
+    argv: [python3, -I, '-']
+    stdin: |-
+      ISTEK = {{ {'is': proxmox_is | default('oku'), 'istek': proxmox_vm_spec | string, 'anahtar': proxmox_vm_key | string, 'konuk': proxmox_guest | string,
+                  'guc': proxmox_power | string, 'parola': proxmox_password | default('', true) | string} | to_json | to_json }}
+      {{ lookup('ansible.builtin.file', 'motor.py') }}
+  register: proxmox_raw
+  changed_when: proxmox_is | default('oku') not in ['oku', 'denetle'] and proxmox_raw.rc | default(1) == 0
+  failed_when: false                 # neden aşağıda tek cümleyle yazılır
+  no_log: true
+
+- name: "Proxmox: stop with the reason"
+  ansible.builtin.fail:
+    msg: "{{ {'oku': 'Proxmox okunamadı', 'denetle': 'Hiçbir şey yapılmadı', 'kur': 'Kurulamadı', 'bitir': 'Tamamlanamadı', 'guc': 'Yapılamadı', 'sil': 'Silinmedi'}[proxmox_is | default('oku')] }}: {{ proxmox_raw.stderr | default(proxmox_raw.msg | default(''), true) | trim }}"
+  when: proxmox_raw.rc | default(1) != 0
+
+- name: "Proxmox: show what happened"
+  ansible.builtin.debug:
+    msg: "{{ proxmox_raw.stdout_lines }}"
+  when: proxmox_is | default('oku') != 'oku'
+
+- name: "Proxmox: save the reading on this computer"
+  when: proxmox_is | default('oku') == 'oku'
+  block:
+    - name: "Proxmox: destination must be resolvable (HOME ya da XDG_DATA_HOME ya da proxmox_scan_dir)"
+      ansible.builtin.assert:
+        that:
+          - (proxmox_scan_dir | default('')) | length > 0 or lookup('ansible.builtin.env', 'XDG_DATA_HOME') | length > 0 or lookup('ansible.builtin.env', 'HOME') | length > 0
+        fail_msg: "Çıktı dizini belirlenemedi: proxmox_scan_dir verin."
+        quiet: true
+      delegate_to: localhost
+      become: false
+
+    - name: "Proxmox: resolve the destination"
+      ansible.builtin.set_fact:
+        proxmox_dir: >-
+          {{ (proxmox_scan_dir | default('')) if (proxmox_scan_dir | default('')) | length > 0
+          else (lookup('ansible.builtin.env', 'XDG_DATA_HOME') | default(lookup('ansible.builtin.env', 'HOME') ~ '/.local/share', true)) ~ '/proxmox/scans' }}/{{ inventory_hostname }}
+
+    - name: "Proxmox: create the folder (0700)"
+      ansible.builtin.file:
+        path: "{{ proxmox_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: "Proxmox: write the file (0600)"
+      ansible.builtin.copy:
+        dest: "{{ proxmox_dir }}/proxmox.json"
+        mode: "0600"
+        content: "{{ proxmox_raw.stdout | string }}\n"
+      delegate_to: localhost
+      become: false
+      diff: false
+      changed_when: false
+
+    - name: "Proxmox: show the result line"
+      vars:
+        guests: "{{ (proxmox_raw.stdout | from_json).guests }}"
+      ansible.builtin.debug:
+        msg: "{{ proxmox_result }} konuk={{ guests | length }} calisan={{ guests | selectattr('running') | list | length }} tamamlanacak={{ guests | selectattr('stage', 'equalto', 'finish') | list | length }}"

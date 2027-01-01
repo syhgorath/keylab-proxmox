@@ -1,0 +1,9 @@
+# Eylem değişkenleri boş gelir; KeyLab her işlemden önce yazar, sonra siler. Biçimler: docs/sema.md
+# vm_create: açılacak VM
+proxmox_vm_spec: ""
+# vm_create: VM'e konacak SSH açık anahtarı (tür ve gövde, açıklamasız)
+proxmox_vm_key: ""
+# power, delete, vm_finish: hedef, "tür numara ad" ("vm 105 web1"); ad tutmazsa dokunulmaz
+proxmox_guest: ""
+# power: start | shutdown | reboot | stop
+proxmox_power: ""

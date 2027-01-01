@@ -1,0 +1,6 @@
+# ansible-lint ayarları (CI: .github/workflows/ci.yml). Tek tek istisnalar görevin üstünde "# noqa: <kural>" ile durur.
+skip_list:
+  - var-naming[no-role-prefix]   # proxmox_* adları dışarıya açılan arayüzdür (component.json, KeyLab)
+  - name[casing]
+exclude_paths:
+  - .github/

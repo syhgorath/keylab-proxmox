@@ -1,0 +1,17 @@
+# KeyLab'ın açtığı VM'in kurulumu bitince: VM'i açar, kurulduğunu içeriden doğrular, ISO'ları çıkarır, ayar ISO'sunu siler.
+- name: Finish the installation
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Finish the installation
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: bitir
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.vm_finish"

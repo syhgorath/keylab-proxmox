@@ -1,0 +1,13 @@
+# Yayın paketine (git archive) GİRMEYENLER: geliştirme dosyaları. scripts/release.sh bunların pakette olmadığını denetler.
+.github/ export-ignore
+tools/ export-ignore
+scripts/ export-ignore
+ornekler/ export-ignore
+.gitattributes export-ignore
+.gitarc.json export-ignore
+.gitignore export-ignore
+test/ export-ignore
+.ansible-lint export-ignore
+.yamllint export-ignore
+requirements-lint.in export-ignore
+requirements-lint.txt export-ignore

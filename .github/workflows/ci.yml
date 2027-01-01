@@ -1,0 +1,42 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    env:
+      # Paketi denetleyen KeyLab; sabit commit'ten derlenir. Yükseltmek için yalnız KeyLab main'inde olan bir commit yazın.
+      KEYLAB_COMMIT: 0420e9a278620e40930dfa28c2991f78859ea932
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: syhgorath/keylab
+          ref: ${{ env.KEYLAB_COMMIT }}
+          path: .keylab-src
+          persist-credentials: false
+      - name: Çekilen KeyLab commit'i sabit SHA ile aynı mı
+        run: |
+          set -eu
+          [ "$(git -C .keylab-src rev-parse HEAD)" = "$KEYLAB_COMMIT" ] || { echo "KeyLab commit'i beklenenden farklı"; exit 1; }
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .keylab-src/go/go.mod
+          cache: false
+      - name: KeyLab'ı derle (kaynak çalışma klasöründen çıkarılır, pakete girmesin)
+        run: |
+          set -eu
+          mv .keylab-src "$RUNNER_TEMP/keylab-src"
+          cd "$RUNNER_TEMP/keylab-src/go" && CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/keylab" .
+      - name: Araçlar (hash'li kurulum)
+        run: |
+          set -eu
+          sudo apt-get update >/dev/null && sudo apt-get install -y --no-install-recommends python3-venv shellcheck >/dev/null
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes -r requirements-lint.txt
+      - name: Testler
+        run: KEYLAB_BIN="$RUNNER_TEMP/keylab" TEST_VENV="$RUNNER_TEMP/venv" bash scripts/local-test.sh full

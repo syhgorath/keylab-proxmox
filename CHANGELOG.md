@@ -1,0 +1,15 @@
+# Değişiklik günlüğü
+
+Bu dosya [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) biçimini ve [Anlamsal Sürümleme](https://semver.org/lang/tr/) kullanır.
+
+## [Yayımlanmamış]
+
+## [0.1.0] - 2027-01-01
+
+KeyLab 4.0.18 ya da üstü gerekir.
+
+### Eklendi
+- **Liste (`status`):** Proxmox'taki sanal makineler ve container'lar; durumları, işlemci, bellek, disk, çalışma süresi. Hiçbir şeyi değiştirmez.
+- **Güç (`power`):** VM ya da container'ı başlatma, kapatma, yeniden başlatma, zorla durdurma.
+- **Yeni VM (`vm_create`, `vm_finish`):** Ubuntu Server'ı otomatik kurar. Diskte ayrı bölümler ya da küçük diskler için tek bölüm seçilir; en küçük disk sınırı yoktur.
+- **Silme (`delete`):** yalnız KeyLab'ın açtığı, kapalı VM'i diskleriyle birlikte siler; sunucu adı yazılarak onaylanır.

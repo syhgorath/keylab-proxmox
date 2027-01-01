@@ -1,0 +1,39 @@
+# proxmox
+
+[KeyLab](https://github.com/syhgorath/keylab) için Proxmox VE paketi: sanal makineleri (VM) ve container'ları (CT) KeyLab'dan görmek, açıp kapatmak ve Ubuntu Server VM'i kurmak. Proxmox'un kendi komutlarını (`pvesh`, `qm`, `pct`) SSH üzerinden çalıştırır; API anahtarı ya da ek servis gerekmez.
+
+> Bağımsız bir projedir. Proxmox, Proxmox Server Solutions GmbH'nin tescilli markasıdır; bu paketin o şirketle bağı yoktur.
+
+## Gerekenler
+
+- KeyLab 4.0.18 ya da üstü
+- Tek sunuculu Proxmox VE 9 (profil: `debian-13`), sudo yetkili bir SSH hesabı
+- Yeni VM için: sunucuda Ubuntu Server (live-server amd64) ISO'su ve açık donanım sanallaştırması
+
+## Eylemler
+
+| Eylem | Etki | Onay | Ne yapar |
+|---|---|---|---|
+| `status` | salt okunur | yok | konukları, depoları, ISO'ları ve ağ köprülerini okur |
+| `power` | değiştirir | e/h | tek konuğu başlatır, kapatır, yeniden başlatır ya da zorla durdurur |
+| `vm_create` | değiştirir | e/h | yeni Ubuntu VM'i açar, kurulumu başlatır |
+| `vm_finish` | değiştirir | e/h | kurulan VM'i doğrular, ISO'ları çıkarır |
+| `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM'i diskleriyle siler |
+
+Kurallar, istek biçimleri ve çıktı: [docs/sema.md](docs/sema.md).
+
+## Nasıl çalışır
+
+Bütün iş tek dosyadadır: `roles/proxmox_motor/files/motor.py`. Playbook'lar yalnız hangi işin yapılacağını söyler. VM ve CT aynı yoldan geçer; yeni bir iş motora bir işlev, bildirime bir eylem olarak eklenir.
+
+## Geliştirme
+
+```bash
+bash scripts/local-test.sh full
+```
+
+Yandaki `sshpocket` klasöründeki KeyLab kaynağını derleyip paketi onunla da denetler (`KEYLAB_DIR` ile değişir). Testler sahte Proxmox komutlarıyla koşar, sunucuya bağlanmaz. Yayın: `scripts/release-publish.sh`.
+
+## Lisans
+
+[LICENSE](LICENSE)

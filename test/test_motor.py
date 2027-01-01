@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Proxmox motoru: okuma, güç, açma, tamamlama, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lib  # noqa: E402
+from lib import check_eq as check  # noqa: E402
+
+SCRIPT = (ROOT / "roles/proxmox_motor/files/motor.py").read_text(encoding="utf-8")
+PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " + "A" * 68
+FAKE = r'''#!/usr/bin/env python3
+import json, os, re, shlex, shutil, sys
+b, me, a = os.environ["B"], os.path.basename(sys.argv[0]), sys.argv[1:]
+s = json.load(open(b + "/durum")); V, C = s["vm"], s["ct"]
+open(b + "/cagri", "a").write(me + " " + shlex.join(a) + "\n")
+def bit(x=None, rc=0):
+    json.dump(s, open(b + "/durum", "w"))
+    if x is not None: print(x if isinstance(x, str) else json.dumps(x))
+    sys.exit(rc)
+def ol(m): sys.stderr.write("uzun satir\n" + m + "\n"); bit(rc=2)
+if me in s["bozuk"] or " ".join([me] + a[:1]) in s["bozuk"]: ol("bozuldu")
+if me == "openssl":
+    open(b + "/openssl", "w").write(sys.stdin.read()); bit("$6$tuz$ozetozet")
+if me == "genisoimage":
+    shutil.copytree(a[-1], b + "/icerik", dirs_exist_ok=True); open(a[a.index("-o") + 1], "w").write("ISO"); bit()
+if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
+if me == "pvesh":
+    p = a[1]
+    if p == "/cluster/nextid":
+        if "--vmid" in a: bit(rc=2 if a[a.index("--vmid") + 1] in {**V, **C} else 0)
+        bit(105)
+    if p.endswith("/storage"): bit(s["depo"])
+    if p.endswith("/content"): bit([{"volid": i} for i in s["iso"] if i.startswith(p.split("/")[4] + ":")])
+    if p.endswith("/network"): bit([{"iface": i} for i in s["ag"]])
+    if p.endswith(("/qemu", "/lxc")):
+        k = V if p.endswith("/qemu") else C
+        bit([{"vmid": int(n) if k is V else n, "name": v.get("name", ""), "tags": v.get("tags", ""), "status": v["status"], "cpus": 2, "maxmem": 4 * 1024 ** 3, "mem": 1024 ** 3, "maxdisk": 80 * 1024 ** 3, "uptime": 90,
+              **({"template": 1} if v.get("template") else {})} for n, v in k.items()])
+    if p.endswith("/config"): bit({k: x for k, x in V[p.split("/")[4]].items() if k not in ("status", "kurulu")})
+if me in ("qm", "pct") and a[0] in ("start", "stop", "shutdown", "reboot", "destroy"):
+    k = V if me == "qm" else C
+    if a[0] == "destroy": del k[a[1]]; bit()
+    k[a[1]]["status"] = "running" if a[0] in ("start", "reboot") else "stopped"; bit()
+if me == "qm":
+    n = a[2] if a[0] == "guest" else a[1]
+    if a[0] == "create":
+        V[n] = {"status": "stopped", **{a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}}; bit()
+    if a[0] == "status": bit("status: " + V[n]["status"])
+    if a[0] == "set": V[n].update({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); bit()
+    if a[0] == "agent": bit(rc=0 if V[n]["status"] == "running" and V[n].get("kurulu") else 2)
+    if a[:2] == ["guest", "cmd"]: bit(s["ip"])
+    if a[:2] == ["guest", "exec"]:
+        k = a[a.index("--") + 1]
+        out = s["icerde"].get(k)
+        bit({"exitcode": 0 if out is not None else 1, "exited": 1, "out-data": out or ""})
+ol("beklenmeyen: " + me + " " + shlex.join(a))
+'''
+SPEC = "no=105 ad=web1 kullanici=ayse tur=docker cekirdek=2 bellek=4 disk=80 depo=local-lvm iso=local:iso/ubuntu-26.04-live-server-amd64.iso ag=vmbr0 duzen=lvm root=20 var=35 log=5 audit=3 vartmp=2 home=5 swap=2"
+TEK = SPEC.split(" duzen=")[0].replace("disk=80", "disk=4").replace("bellek=4", "bellek=1") + " duzen=tek"
+GIB = 1024 ** 3
+
+
+def lsblk(**x):
+    m = {"/boot/efi": 1, "/boot": 2, "/": 20, "/var": 35, "/var/log": 5, "/var/log/audit": 3, "/var/tmp": 2, "/home": 5, "[SWAP]": 2, **x}
+    return 'SIZE="1" MOUNTPOINT=""\n' + "".join('SIZE="%d" MOUNTPOINT="%s"\n' % (g * GIB, y) for y, g in m.items())
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    b = Path(tmp).resolve()
+    for d in ("bin", "etc/pve", "dev", "proc"):
+        (b / d).mkdir(parents=True)
+    for n in ("pvesh", "pvesm", "qm", "pct", "genisoimage", "openssl"):
+        (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
+        (b / "bin" / n).chmod(0o755)
+    (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
+    (b / "proc/cpuinfo").write_text("processor\t: 0\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\n")
+    env = {**os.environ, "B": str(b), "MOTOR_ROOT": str(b), "MOTOR_DUGUM": "pve", "MOTOR_BEKLE": "0", "TMPDIR": str(b), "PATH": f"{b / 'bin'}:/usr/bin:/bin"}
+
+    def setup(**kw):
+        shutil.rmtree(b / "iso", ignore_errors=True)
+        shutil.rmtree(b / "icerik", ignore_errors=True)
+        (b / "iso").mkdir()
+        (b / "dev/kvm").touch()
+        (b / "etc/pve/corosync.conf").unlink(missing_ok=True)
+        (b / "cagri").write_text("")
+        s = {"vm": {"101": {"status": "running", "name": "eski", "tags": "x"}, "900": {"status": "stopped", "name": "kalip", "template": 1}},
+             "ct": {"102": {"status": "stopped", "name": "dns", "tags": "keylab-vm"}},
+             "depo": [{"storage": "local", "active": 1, "content": "iso,vztmpl", "avail": 9 * GIB, "total": 20 * GIB}, {"storage": "local-lvm", "active": 1, "content": "images,rootdir", "avail": 200 * GIB, "total": 300 * GIB},
+                      {"storage": "nfs", "active": 0, "content": "images,iso", "avail": 900 * GIB, "total": 900 * GIB}],
+             "iso": ["local:iso/ubuntu-26.04-live-server-amd64.iso", "local:iso/debian-13.iso", "local:iso/ubuntu-26.04-desktop-amd64.iso"], "ag": ["vmbr0"], "bozuk": [],
+             "ip": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4"}]}, {"name": "docker0", "ip-addresses": [{"ip-address": "172.17.0.1", "ip-address-type": "ipv4"}]},
+                    {"name": "ens18", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "ipv6"}, {"ip-address": "192.0.2.7", "ip-address-type": "ipv4"}]}],
+             "icerde": {"lsblk": lsblk(), "sshd": "port 22\npasswordauthentication no\n", "systemctl": "", "cat": "ssh-ed25519 " + "A" * 68 + " root@web1\n"}}
+        s.update(kw)
+        (b / "durum").write_text(json.dumps(s))
+
+    state = lambda: json.loads((b / "durum").read_text())  # noqa: E731
+    calls = lambda: (b / "cagri").read_text()  # noqa: E731
+
+    def degis(**kw):
+        (b / "durum").write_text(json.dumps({**state(), **kw}))
+
+    def run(is_, **kw):
+        i = {"is": is_, "istek": SPEC, "anahtar": PUB, "parola": PAROLA, "konuk": "vm 105 web1", **kw}
+        p = subprocess.run([sys.executable, "-I", "-"], input="ISTEK = " + json.dumps(json.dumps(i)) + "\n" + SCRIPT, capture_output=True, text=True, env=env, timeout=60)
+        return p.returncode, p.stdout, p.stderr
+
+    def degistirdi():
+        return [c for c in calls().splitlines() if re.match(r"(qm|pct) (create|start|set|destroy|stop|shutdown|reboot)", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+
+    print("-- okuma")
+    setup()
+    rc, out, err = run("oku")
+    o = json.loads(out)
+    check("okuma çalışır, şema sürümü yazılır", (0, 1, ""), (rc, o["schema"], err))
+    check("etkin olmayan depo ve Ubuntu Server olmayan ISO listelenmez", ([{"name": "local-lvm", "free": 200, "total": 300}], ["local:iso/ubuntu-26.04-live-server-amd64.iso"], ["vmbr0"]), (o["stores"], o["isos"], o["bridges"]))
+    check("sınırlar ve sıradaki numara", (True, False, 4, 15, "105"), (o["kvm"], o["cluster"], o["cores"], o["memory"], o["next"]))
+    check("kalıp listelenmez; VM ve CT birlikte, kaynaklarıyla", [("vm", "101", "eski", True, 2, 4096, 1024, 80, 90), ("ct", "102", "dns", False, 2, 4096, 0, 80, 90)],
+          [(g["kind"], g["id"], g["name"], g["running"], g["cores"], g["memory"], g["memoryUsed"], g["disk"], g["uptime"]) for g in o["guests"]])
+    check("KeyLab'ın açmadığı konuk (etiketi taşısa da CT) bizim sayılmaz", [(False, ""), (False, "")], [(g["mine"], g["stage"]) for g in o["guests"]])
+    check("okuma hiçbir şey değiştirmez", [], degistirdi())
+
+    print("-- açma")
+    setup()
+    rc, out, err = run("denetle")
+    check("denetim yalnız gösterir", (0, True, []), (rc, "/var 35" in out and "boş 5" in out, degistirdi()))
+    rc, out, err = run("kur")
+    v = state()["vm"].get("105", {})
+    check("VM açılır ve başlar", (0, "running", "web1", "keylab-vm", "4096", "local-lvm:80,discard=on,iothread=1", "local:iso/keylab-ayar-105.iso,media=cdrom", "order=scsi0;ide2"),
+          (rc, v.get("status"), v.get("name"), v.get("tags"), v.get("memory"), v.get("scsi0"), v.get("ide3"), v.get("boot")))
+    check("ayar ISO'su yalnız root'a açık", 0o600, (b / "iso/keylab-ayar-105.iso").stat().st_mode & 0o777)
+    check("geçici klasör silinir", [], [p.name for p in b.glob("keylab-vm.*")])
+    check("parola yalnız openssl'in stdin'inde", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), PAROLA in calls(), PAROLA in out + err))
+    check("parola özeti komut satırında ve çıktıda yok", (False, False), (OZET in calls(), OZET in out + err))
+    ud = (b / "icerik/user-data").read_text()
+    ai = lib.yaml.safe_load(ud)["autoinstall"]
+    check("ayar dosyası", ("#cloud-config", {"hostname": "web1", "username": "ayse", "password": OZET}, {"install-server": True, "allow-pw": False, "authorized-keys": [PUB]}, "poweroff", {"size": 0}),
+          (ud.split("\n")[0], ai["identity"], ai["ssh"], ai["shutdown"], ai["storage"]["swap"]))
+    c = ai["storage"]["config"]
+    lv = {x["name"]: x["size"] for x in c if x["type"] == "lvm_partition"}
+    check("LVM boyutları istekle aynı", {"root": "20G", "var": "35G", "log": "5G", "audit": "3G", "vartmp": "2G", "home": "5G", "swap": "2G"}, lv)
+    yollar = [x["path"] for x in c if x["type"] == "mount"]
+    check("üst dizin önce bağlanır", True, all(yollar.index(u) < i for i, y in enumerate(yollar) for u in yollar if y and u and u != y and y.startswith(u.rstrip("/") + "/")))
+    ids = set()
+    for x in c:                                                                     # her başvuru önceden tanımlı
+        for k in ("device", "volume", "volgroup"):
+            if k in x:
+                check(f"başvuru {x['id']}", True, x[k] in ids)
+        ids.add(x["id"])
+    check("ikinci deneme dolu numarada durur", (1, True), (run("kur")[0], "dolu" in run("kur", istek=SPEC.replace("ad=web1", "ad=web2"))[2]))
+
+    setup()
+    rc, out, err = run("kur", istek=TEK)
+    ud = (b / "icerik/user-data").read_text() if rc == 0 else "autoinstall: {storage: {config: []}}"
+    c = lib.yaml.safe_load(ud)["autoinstall"]["storage"]["config"]
+    check("4 GB diskte tek bölüm: LVM ve swap yok", (0, ["512M", -1], ["/", "/boot/efi"], False, "local-lvm:4,discard=on,iothread=1"),
+          (rc, [x["size"] for x in c if x["type"] == "partition"], [x["path"] for x in c if x["type"] == "mount"], any("lvm" in x["type"] for x in c), state()["vm"].get("105", {}).get("scsi0")) if rc == 0 else (rc, err))
+    setup()
+    check("küçük diskte elle küçültülen bölümler kabul edilir", 0, run("kur", istek="no=105 ad=web1 kullanici=ayse tur=docker cekirdek=2 bellek=4 disk=12 depo=local-lvm iso=local:iso/ubuntu-26.04-live-server-amd64.iso ag=vmbr0 duzen=lvm root=2 var=1 log=1 audit=1 vartmp=1 home=1 swap=1")[0])
+
+    print("-- reddedilenler (hiçbir şey yazılmaz)")
+    S = SPEC.replace
+    for ad, kw, st, bekle in [
+        ("eksik alan", {"istek": S("tur=docker ", "")}, {}, "eksik"), ("bilinmeyen alan", {"istek": SPEC + " x=1"}, {}, "anlaşılamadı"), ("yinelenen alan", {"istek": SPEC + " no=106"}, {}, "anlaşılamadı"),
+        ("kötü ad", {"istek": S("web1", "Web_1")}, {}, "VM adı"), ("ad seçenek olamaz", {"istek": S("web1", "--x")}, {}, "VM adı"), ("root", {"istek": S("ayse", "root")}, {}, "kullanıcı adı"), ("ISO yolu", {"istek": S("local:iso/", "local:iso/../")}, {}, "geçersiz"),
+        ("depo enjeksiyonu", {"istek": S("local-lvm", "local-lvm,x")}, {}, "geçersiz"), ("bilinmeyen düzen", {"istek": TEK.replace("duzen=tek", "duzen=x")}, {}, "Düzen"), ("tek düzende bölüm", {"istek": TEK + " root=2"}, {}, "anlaşılamadı"), ("sıfır", {"istek": S("home=5", "home=0")}, {}, "pozitif"), ("taşan bölümler", {"istek": S("var=35", "var=40")}, {}, "sığmıyor"),
+        ("fazla bellek", {"istek": S("bellek=4", "bellek=64")}, {}, "15 GB"), ("fazla çekirdek", {"istek": S("cekirdek=2", "cekirdek=5")}, {}, "4 işlemci"),
+        ("özel anahtar", {"anahtar": "-----BEGIN OPENSSH " + "PRIVATE KEY-----"}, {}, "geçersiz"), ("açıklamalı anahtar", {"anahtar": PUB + " ayse@pc"}, {}, "geçersiz"), ("iki satır anahtar", {"anahtar": PUB + "\n" + PUB}, {}, "geçersiz"),
+        ("kısa parola", {"parola": "kisa"}, {}, "12 karakter"), ("boş parola", {"parola": ""}, {}, "12 karakter"), ("satır sonlu parola", {"parola": "a" * 12 + "\nb"}, {}, "Parola"),
+        ("var olan ad", {"istek": S("web1", "eski")}, {}, "zaten var"), ("dolu numara", {"istek": S("no=105", "no=101")}, {}, "dolu"), ("olmayan ISO", {}, {"iso": []}, "bulunamadı"), ("olmayan köprü", {}, {"ag": []}, "köprüsü yok"),
+        ("bozuk pvesh", {}, {"bozuk": ["pvesh"]}, "bozuldu"), ("openssl", {}, {"bozuk": ["openssl"]}, "özeti üretilemedi"), ("genisoimage", {}, {"bozuk": ["genisoimage"]}, "üretilemedi"),
+    ]:
+        setup(**st)
+        rc, out, err = run("kur", **kw)
+        check(ad, (1, True, []), (rc, bekle in err and "Traceback" not in err, degistirdi()))
+    for ad, hazirla, bekle in [("KVM yok", lambda: (b / "dev/kvm").unlink(), "sanallaştırması"), ("küme", (b / "etc/pve/corosync.conf").touch, "kümenin"), ("ayar ISO'su var", lambda: (b / "iso/keylab-ayar-105.iso").write_text("eski"), "üstüne yazılmadı")]:
+        setup()
+        hazirla()
+        rc, out, err = run("kur")
+        check(ad, (1, True, False), (rc, bekle in err, "qm create" in calls()))
+    check("var olan ayar ISO'su korunur", "eski", (b / "iso/keylab-ayar-105.iso").read_text())
+    setup(bozuk=["qm create"])
+    rc, out, err = run("kur")
+    check("VM açılamazsa ayar ISO'su kalmaz", (1, True, []), (rc, "bozuldu" in err, [f.name for f in (b / "iso").iterdir()]))
+    setup(bozuk=["qm start"])
+    rc, out, err = run("kur")
+    check("başlamazsa söylenir, VM silinmez", (1, True, True), (rc, "başlatılamadı" in err, "105" in state()["vm"]))
+
+    print("-- tamamlama")
+
+    def kurulu(x=None, vmx=None, **kw):
+        setup(**kw)
+        run("kur")
+        s = state()
+        s["vm"]["105"].update({"status": "stopped", "kurulu": True, **(vmx or {})})
+        s["icerde"].update(x or {})
+        degis(**s)
+        (b / "cagri").write_text("")
+
+    vm = lambda: next(g for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105")  # noqa: E731
+    kurulu()
+    check("kapalı ve ayar ISO'su takılı: tamamlanacak", ("web1", "ayse", False, True, "finish", "", "", []), [vm()[k] for k in ("name", "user", "running", "mine", "stage", "ip", "hostKey", "checks")] and tuple(vm()[k] for k in ("name", "user", "running", "mine", "stage", "ip", "hostKey", "checks")))
+    rc, out, err = run("bitir")
+    v = state()["vm"]["105"]
+    check("açılır, ISO'lar çıkar, ayar ISO'su silinir", (0, "running", "none,media=cdrom", "none,media=cdrom", []), (rc, v["status"], v["ide2"], v["ide3"], [f.name for f in (b / "iso").iterdir()]))
+    r = vm()
+    check("hazır: docker0 değil gerçek adres", (True, "ready", "192.0.2.7"), (r["running"], r["stage"], r["ip"]))
+    check("parmak izi ve kontroller", (True, [("partitions", "ok"), ("ssh_password", "ok"), ("services", "ok")]), (r["key"] == r["hostKey"] and len(r["key"]) == 50, [(x["id"], x["result"]) for x in r["checks"]]))
+    check("ikinci kez zararsız", (0, False), (run("bitir")[0], "qm set" in calls().split("qm agent")[-1]))
+    degis(icerde={"lsblk": lsblk(**{"/var": 30}), "sshd": "passwordauthentication yes\n", "systemctl": "x.service loaded failed\n"})
+    check("sorunlar görünür", [("partitions", "problem", "/var"), ("ssh_password", "problem", ""), ("services", "problem", "x.service")], [(x["id"], x["result"], x["text"]) for x in vm()["checks"]])
+    degis(icerde={})
+    check("okunamayan sorun sayılmaz", ["unreadable"] * 3, [x["result"] for x in vm()["checks"]])
+
+    kurulu(vmx={"kurulu": False, "status": "running"})
+    rc, out, err = run("bitir")
+    check("kurulum sürerken dokunulmaz", (1, True, False, True), (rc, "sürüyor" in err, "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+    check("sürerken aşama", "installing", vm()["stage"])
+    kurulu(vmx={"kurulu": False})
+    rc, out, err = run("bitir")
+    check("yanıt yoksa ISO'lar yerinde kalır", (1, True, False, True), (rc, "yanıt vermedi" in err, "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+    kurulu({"lsblk": 'SIZE="99" MOUNTPOINT="/target/var/log/audit"\n'})
+    check("canlı kurulum ortamı kurulmuş sayılmaz", (1, False), (run("bitir")[0], "qm set" in calls()))
+    kurulu()
+    for k, kotu in (("vm 101 eski", "KeyLab'ın açtığı"), ("ct 102 dns", "KeyLab'ın açtığı"), ("vm 105 baska", "adı artık"), ("vm 1; id", "anlaşılamadı"), ("", "anlaşılamadı")):
+        rc, out, err = run("bitir", konuk=k)
+        check(f"başka konuğa dokunulmaz: {k!r}", (1, True, False), (rc, kotu in err, bool(re.search("^(qm|pct) (set|start)", calls(), re.M))))
+    setup()
+    run("kur", istek=TEK)
+    s = state()
+    s["vm"]["105"].update({"status": "stopped", "kurulu": True})
+    s["icerde"]["lsblk"] = 'SIZE="%d" MOUNTPOINT="/boot/efi"\nSIZE="%d" MOUNTPOINT="/"\n' % (GIB // 2, 7 * GIB // 2)
+    degis(**s)
+    check("tek bölümlü VM tamamlanır ve bölümleri tamam görünür", (0, "ok"), (run("bitir")[0], vm()["checks"][0]["result"] if vm()["checks"] else None))
+    kurulu(vmx={"ide3": "local:iso/baska.iso,media=cdrom"})
+    check("başka ISO çıkarılmaz, silinmez", (0, False, True), (run("bitir")[0], "qm set" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+
+    print("-- güç")
+    for tur, no, ad, komut in (("vm", "101", "eski", "qm"), ("ct", "102", "dns", "pct")):
+        for is_, once, sonra, arg in (("start", "stopped", "running", ""), ("shutdown", "running", "stopped", " --timeout 120"), ("reboot", "running", "running", " --timeout 120"), ("stop", "running", "stopped", "")):
+            setup()
+            s = state()
+            s[tur][no]["status"] = once
+            degis(**s)
+            rc, out, err = run("guc", konuk=f"{tur} {no} {ad}", guc=is_)
+            check(f"{komut} {is_}", (0, sonra, [f"{komut} {is_} {no}{arg}"]), (rc, state()[tur][no]["status"], degistirdi()))
+    setup()
+    check("zaten çalışan yeniden başlatılmaz", (0, True, []), (lambda x: (x[0], "zaten çalışıyor" in x[1], degistirdi()))(run("guc", konuk="vm 101 eski", guc="start")))
+    check("kapalı konuk durdurulmaz", (0, True, []), (lambda x: (x[0], "zaten kapalı" in x[1], degistirdi()))(run("guc", konuk="ct 102 dns", guc="stop")))
+    for k, g, kotu in (("vm 101 yeni", "stop", "adı artık eski"), ("vm 101", "stop", "adı artık"), ("vm 102 dns", "start", "konuk yok"), ("vm 900 kalip", "start", "konuk yok"), ("kvm 101 eski", "stop", "anlaşılamadı"), ("vm 101;id eski", "stop", "anlaşılamadı"),
+                       ("vm 101 eski", "destroy", "Güç işlemi"), ("vm 101 eski", "", "Güç işlemi")):
+        rc, out, err = run("guc", konuk=k, guc=g)
+        check(f"güç reddi: {k!r} {g!r}", (1, True, []), (rc, kotu in err, degistirdi()))
+    setup(bozuk=["qm shutdown", "qm stop"])
+    check("kapanmayan VM'de zorla durdurma önerilir", (1, True), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="shutdown")))
+    check("zorla durdurma hatasında önerilmez", (1, False), (lambda x: (x[0], "Zorla durdur" in x[2]))(run("guc", konuk="vm 101 eski", guc="stop")))
+
+    print("-- silme")
+    kurulu()
+    (b / "iso/baska.iso").write_text("x")
+    rc, out, err = run("sil")
+    check("kapalı VM ve ayar ISO'su silinir, başkası kalır", (0, ["101", "900"], ["baska.iso"], True), (rc, sorted(state()["vm"]), [f.name for f in (b / "iso").iterdir()], "qm destroy 105 --purge 1" in calls()))
+    for ad, k, hazirla, kotu in (("KeyLab'ın açmadığı", "vm 101 eski", None, "buradan silinmez"), ("CT", "ct 102 dns", None, "buradan silinmez"), ("adı değişen", "vm 105 eski", None, "adı artık"), ("açık", "vm 105 web1", "running", "açık"), ("olmayan", "vm 107 x", None, "konuk yok")):
+        kurulu(vmx={"status": hazirla or "stopped"})
+        rc, out, err = run("sil", konuk=k)
+        check(f"silme reddi: {ad}", (1, True, False, True), (rc, kotu in err, "destroy" in calls(), (b / "iso/keylab-ayar-105.iso").exists()))
+    kurulu(bozuk=[])
+    degis(bozuk=["qm destroy"])
+    rc, out, err = run("sil")
+    check("silinemeyen VM'in ayar ISO'su yerinde kalır", (1, True, True), (rc, "bozuldu" in err, (b / "iso/keylab-ayar-105.iso").exists()))
+    os.rename(b / "etc/pve", b / "etc/yok")
+    setup_disi = run("oku")
+    os.rename(b / "etc/yok", b / "etc/pve")
+    check("Proxmox değilse durur", (1, True), (setup_disi[0], "Proxmox değil" in setup_disi[2]))
+
+    gorev = next(t for t in lib.load("roles/proxmox_motor/tasks/main.yml") if "ansible.builtin.command" in t)
+    check("istek sunucunun günlüğüne de yazılmaz (no_log)", True, gorev.get("no_log"))
+
+    print("-- playbook (gerçek Ansible, sahte terminal)")
+    (b / "env.yml").write_text("all: {children: {proxmox: {hosts: {pve: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: '%s'}}}}}\n" % sys.executable)
+
+    def oyna(ad, girdi, **vs):
+        """girdi: parola istemine yazılacak satırlar; dönüş (çıkış kodu, ekran)."""
+        (b / "vars.json").write_text(json.dumps({"proxmox_scan_dir": str(b / "tarama"), **vs}))
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(ROOT)
+            os.environ.update({**env, "PATH": f"{b / 'bin'}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_LOCAL_TEMP": str(b / "at"), "ANSIBLE_REMOTE_TEMP": str(b / "rt"), "ANSIBLE_NOCOLOR": "1"})
+            os.execvp("ansible-playbook", ["ansible-playbook", "-vvv", "-i", str(b / "env.yml"), "-e", "@" + str(b / "vars.json"), "playbooks/" + ad])
+        ekran, girdi, son = "", list(girdi), time.monotonic() + 120
+        while time.monotonic() < son:
+            if select.select([fd], [], [], 0.5)[0]:
+                try:
+                    d = os.read(fd, 65536)
+                except OSError:
+                    break
+                if not d:
+                    break
+                ekran += d.decode("utf-8", "replace")
+                if girdi and ekran.count("görünmez): ") > (2 - len(girdi)):
+                    os.write(fd, (girdi.pop(0) + "\n").encode())
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), ekran
+
+    setup()
+    rc, ekran = oyna("vm-olustur.yml", [PAROLA, PAROLA], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
+    check("oluşturma: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_create konuk=3 calisan=2 tamamlanacak=0" in ekran) if rc == 0 else (rc, ekran[-1500:]))
+    check("parola olduğu gibi ulaşır, -vvv çıktısında görünmez", (PAROLA + "\n", False, False), ((b / "openssl").read_text(), "Gizli'" in ekran, OZET in ekran))
+    f = b / "tarama/pve/proxmox.json"
+    check("liste bu bilgisayarda 0600", (0o600, 1, ["101", "102", "105"]), (lambda o: (f.stat().st_mode & 0o777, o["schema"], [g["id"] for g in o["guests"]]))(json.loads(f.read_text())))
+    setup(iso=[])
+    rc, ekran = oyna("vm-olustur.yml", [], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
+    check("denetim geçmezse parola sorulmaz ve neden görünür", (True, False, True), (rc not in (0, None), "görünmez): " in ekran, "Hiçbir şey yapılmadı: Ubuntu Server ISO'su bulunamadı" in ekran))
+    kurulu()
+    rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
+    check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
+
+    for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("sil.yml", {"proxmox_guest": "vm 105 web1"}, "proxmox.delete konuk=2 calisan=1")):
+        rc, ekran = oyna(ad, [], **kw)
+        check(f"{ad}: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT " + bekle in ekran) if rc == 0 else (rc, ekran[-900:]))
+
+print("TAMAM" if not lib.fails else f"BASARISIZ: {lib.fails}")
+sys.exit(1 if lib.fails else 0)

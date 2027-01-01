@@ -1,0 +1,11 @@
+# Proxmox'taki konukları (VM, CT) ve yeni VM için gerekenleri okur; hiçbir şeyi değiştirmez. Şema: docs/sema.md
+- name: Read Proxmox
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.status"

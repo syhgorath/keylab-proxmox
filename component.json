@@ -1,0 +1,203 @@
+{
+  "id": "proxmox",
+  "version": "0.1.0",
+  "sshpocket_api": 1,
+  "name": "Proxmox: sanal makineler ve container'lar",
+  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır; otomatik kurulumla Ubuntu Server VM'i açar ve KeyLab'ın açtığı VM'leri siler.",
+  "runner": "ansible",
+  "requires": {
+    "control": {
+      "python": ">=3.13,<3.15",
+      "packages": [
+        "ansible-core"
+      ]
+    },
+    "target": {
+      "python": ">=3.9"
+    }
+  },
+  "inventory_group": "proxmox",
+  "profiles": [
+    {
+      "id": "debian-13",
+      "status": "supported"
+    }
+  ],
+  "invoke": {
+    "append": [
+      {
+        "arg": "--ask-become-pass",
+        "required": true,
+        "interactive": true
+      }
+    ]
+  },
+  "actions": {
+    "status": {
+      "cmd": "ansible-playbook playbooks/durum.yml",
+      "effects": [],
+      "requires_sudo": true,
+      "confirm": "none",
+      "warnings": [
+        "Salt okunur: Proxmox'ta hiçbir şey değişmez.",
+        "Konuk adları, adresleri ve depo boşlukları yalnız bu bilgisayarda saklanır (dosya 0600, her okuma öncekinin yerine geçer)."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.status"
+      }
+    },
+    "power": {
+      "cmd": "ansible-playbook playbooks/guc.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_power"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yalnız seçilen konuğu başlatır, kapatır, yeniden başlatır ya da zorla durdurur.",
+        "Zorla durdurmak fişi çekmek gibidir: kaydedilmemiş veri kaybolabilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.power"
+      }
+    },
+    "vm_create": {
+      "cmd": "ansible-playbook playbooks/vm-olustur.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_vm_spec",
+        "proxmox_vm_key"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yeni bir VM açar ve başlatır; var olan konuklara dokunmaz. Yeni VM'in parolası terminalde sorulur, yalnız özeti ayar ISO'suna yazılır.",
+        "Kurulum, Proxmox konsolunda bir kez yes yazılmasını bekler. Bitince VM kendini kapatır."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.vm_create"
+      }
+    },
+    "vm_finish": {
+      "cmd": "ansible-playbook playbooks/vm-tamamla.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yalnız KeyLab'ın açtığı VM'e dokunur: açar, kurulum ISO'larını çıkarır ve ayar ISO'sunu siler.",
+        "VM'in açılması birkaç dakika sürebilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.vm_finish"
+      }
+    },
+    "delete": {
+      "cmd": "ansible-playbook playbooks/sil.yml",
+      "effects": [
+        "changes-config",
+        "destructive"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "requires_vars": [
+        "proxmox_guest"
+      ],
+      "risk_vars": [],
+      "warnings": [
+        "Seçilen VM'i diskleri ve snapshot'larıyla birlikte siler. GERİ ALINAMAZ.",
+        "Yalnız KeyLab'ın açtığı, kapalı VM silinir. Alınmış yedeklere dokunulmaz."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.delete"
+      }
+    }
+  },
+  "vars": [
+    {
+      "name": "proxmox_scan_dir",
+      "group": "Proxmox",
+      "type": "path",
+      "description": "Okumaların bu bilgisayardaki klasörü (dizin 0700, dosya 0600). Verilmezse ~/.local/share/proxmox/scans"
+    },
+    {
+      "name": "proxmox_vm_spec",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "Yalnız vm_create okur: açılacak VM, `ad=web1 cekirdek=2 …` biçiminde (docs/sema.md). KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_vm_key",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "Yalnız vm_create okur: VM'e konacak SSH açık anahtarı (tür ve gövde). Özel anahtar reddedilir. KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_guest",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "power, vm_finish ve delete okur: hedef konuk, `vm 105 web1` biçiminde. Ad tutmazsa dokunulmaz. KeyLab doldurur"
+    },
+    {
+      "name": "proxmox_power",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "Yalnız power okur: start, shutdown, reboot ya da stop. KeyLab doldurur"
+    }
+  ]
+}
