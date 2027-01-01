@@ -20,7 +20,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `tasks[]` | Proxmox'un son 30 görevi, yeniden eskiye: `type`, `id`, `user`, `start`, `end` (Unix sn; sürüyorsa 0), `status` (`OK`, `WARNINGS: n`, hata metni; sürüyorsa boş) |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
-Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`, `broken`: yarım kalmış container), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
+Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı), `unused` (KeyLab'ın kurduğu, açık VM'de diskin hiçbir bölüme katılmamış alanı, GB). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`, `broken`: yarım kalmış container), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
 
 ## Hedef: `proxmox_guest`
 
@@ -36,7 +36,8 @@ Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), 
 
 - Çekirdek ve bellek sunucuda olandan fazla olamaz. Çok soketli VM'de çekirdek sayısı soket sayısının katı olmalıdır; `vcpus` ya da (container'da) `cpulimit` ayarlıysa çekirdek değiştirilmez.
 - Çalışan VM'de işlemci ve bellek `power reboot` ile ya da kapatıp açınca geçerli olur; VM'in içinden yeniden başlatmak yetmez. Container'da hemen geçerli olur, bu yüzden bellek o an kullanılanın altına indirilmez.
-- Disk: container'da `rootfs`, VM'de açılış diski. Yalnız büyür. Container'ın dosya sistemi de büyür; VM'in içindeki bölüm kendiliğinden büyümez.
+- Disk: container'da `rootfs`, VM'de açılış diski. Yalnız büyür. Container'ın dosya sistemi de büyür; KeyLab'ın kurduğu VM açıksa içindeki bölüm de büyür: tek bölümde `/`; ayrı bölümlerde `tur=docker` ise `/var`, değilse `/`. VM kapanmaz. Başka VM'lerin içine dokunulmaz.
+- `bolum` (tek başına): disk değişmeden, KeyLab'ın kurduğu açık VM'de diskin sonundaki boş alanı aynı kuralla bölüme katar.
 
 ## Yeni VM: `proxmox_vm_spec`
 

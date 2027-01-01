@@ -554,10 +554,59 @@ def ana_disk(tur, c):
     return ad, int(m.group(1)) * {"M": 1, "G": 1024, "T": 1024 ** 2}[m.group(2)]
 
 
+# VM'in içinde koşar: sh -c BUYUT sh lvm <vg> <lv> | tek <bağlama noktası>. Büyüyen bölüm iki düzende de diskin sonuncusudur.
+# growpart LVM'de boş alanı kendisi de ekleyebilir: önceki boş alan bu yüzden ondan önce ölçülür. Kurulumda ayrılan boş pay korunur, tam GB eklenir.
+BUYUT = r"""set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+say() { vgs --noheadings --nosuffix --units b -o "$1" "$2" | tr -d ' '; }
+once=0
+if [ "$1" = lvm ]; then parca=$(pvs --noheadings -o pv_name -S "vg_name=$2" | tr -d ' '); once=$(say vg_free_count "$2"); else parca=$(findmnt -no SOURCE "$2"); fi
+ad=$(basename "$(readlink -f "$parca")"); disk=$(basename "$(readlink -f "/sys/class/block/$ad/..")"); no=$(cat "/sys/class/block/$ad/partition")
+[ -b "/dev/$disk" ] || { echo "disk bulunamadı" >&2; exit 1; }
+[ ! -e "/sys/class/block/$disk/device/rescan" ] || echo 1 > "/sys/class/block/$disk/device/rescan"
+rc=0; c=$(growpart "/dev/$disk" "$no" 2>&1) || rc=$?
+[ "$rc" -le 1 ] || { echo "$c" >&2; exit 1; }
+udevadm settle -t 10 || true
+if [ "$1" = tek ]; then resize2fs "$parca" >/dev/null 2>&1 || { echo "dosya sistemi büyütülemedi" >&2; exit 1; }; exit 0; fi
+pvresize -q "$parca" >/dev/null; sonra=$(say vg_free_count "$2")
+gb=$((1073741824 / $(say vg_extent_size "$2"))); ek=$(((sonra - once + gb / 2) / gb * gb))
+[ "$ek" -le "$sonra" ] || ek=$((ek - gb))
+[ "$ek" -le 0 ] || lvextend -q -r -l "+$ek" "/dev/$2/$3" >/dev/null
+"""
+
+
+def bolum_buyut(no):
+    """KeyLab'ın kurduğu, açık VM'de disk sonundaki boş alanı bölüme katar: tek bölümde /, ayrı bölümlerde Docker ise /var, değilse /"""
+    c = ayar("vm", no)
+    lvm, hedef = c["bilgi"].get("duzen") == "lvm", "var" if c["bilgi"].get("tur") == "docker" else "root"
+    rc, out, err = kos("qm", "guest", "exec", no, "--timeout", "300", "--", "/bin/sh", "-c", BUYUT, "sh", *(["lvm", VG, hedef] if lvm else ["tek", "/"]), sure=330)
+    try:
+        j = json.loads(out) if not rc else {"err-data": err}
+    except ValueError:
+        j = {"err-data": out}
+    if j.get("exitcode") != 0:
+        raise Hata("VM'in içindeki bölüm büyütülemedi: %s" % temiz(sebep(str(j.get("err-data") or ""))))
+    yol = "/var" if lvm and hedef == "var" else "/"
+    gb = (bolumler(lsblk(no)) or {}).get(yol)
+    if lvm and gb and gb == int(gb):                                                # kart bölümleri bu kayıtla karşılaştırır
+        yeni = re.sub(r"\b%s=\d+" % hedef, "%s=%d" % (hedef, gb), str(c.get("description", "")), count=1)
+        rc, _, err = kos("qm", "set", no, "--description", yeni)
+        if rc:
+            raise Hata("Bölüm büyüdü ama VM'in kaydı güncellenemedi: %s" % sebep(err))
+    print("VM'in içinde %s büyüdü%s." % (yol, ", şimdi %g GB" % round(gb, 1) if gb else ""))
+
+
 def boyut(i):
     """`cekirdek=4 bellek=8192 disk=100`: yalnız yazılanlar değişir. Önce hepsi denetlenir, sonra uygulanır."""
     tur, no, m = konuk(i)
     kim, v, metin = "%s (%s)" % (m.get("name"), no), {}, str(i.get("boyut", ""))
+    acik, kendi = m.get("status") == "running", tur == "vm" and bizim(tur, m)
+    if metin == "bolum":
+        if not kendi or ayar_isosu(ayar(tur, no), no):
+            raise Hata("%s: bölüm yalnız KeyLab'ın kurduğu, kurulumu bitmiş VM'de büyütülür." % kim)
+        if not acik or not yanit(no):
+            raise Hata("%s kapalı ya da yanıt vermiyor. Açıp yeniden deneyin." % kim)
+        return bolum_buyut(no)
     for parca in metin.split():
         b = re.fullmatch(r"(cekirdek|bellek|disk)=([1-9][0-9]{0,7})", parca)
         if not b or b.group(1) in v:
@@ -568,7 +617,7 @@ def boyut(i):
     c = api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no))
     if bizim(tur, m) and ayar_isosu(c, no):
         raise Hata("%s: önce kurulumu tamamlayın." % kim)
-    ayarlar, acik = [], m.get("status") == "running"
+    ayarlar = []
     kapasite(v.get("cekirdek", 0), v.get("bellek", 0))
     if "cekirdek" in v:
         n, soket = v["cekirdek"], tam(c.get("sockets")) or 1
@@ -597,7 +646,14 @@ def boyut(i):
         rc, _, err = kos(komut, "resize", no, disk, "%dG" % v["disk"], sure=3600)
         if rc:
             raise Hata("%s: disk büyütülemedi: %s%s" % (kim, sebep(err), " İşlemci ve bellek değişikliği uygulandı." if ayarlar else ""))
-        print("%s: disk %d GB oldu.%s" % (kim, v["disk"], "" if tur == "ct" else " VM'in içindeki bölüm kendiliğinden büyümez."))
+        print("%s: disk %d GB oldu.%s" % (kim, v["disk"], "" if tur == "ct" or kendi else " VM'in içindeki bölüm kendiliğinden büyümez."))
+        if kendi and not (acik and yanit(no)):
+            print("VM kapalı ya da yanıt vermiyor: açıp yeniden okuyun, sonra kartındaki \"Bölümü büyüt\" düğmesine basın.")
+        elif kendi:
+            try:
+                bolum_buyut(no)
+            except Hata as e:                                                       # disk büyüdü: okuma sürsün, kart kullanılmayan alanı ve düğmeyi gösterir
+                print("UYARI: %s" % e)
 
 
 def snapshotlar(tur, no):
@@ -772,7 +828,7 @@ def yanit(no):
 
 
 def icerde(tur, no, *a):
-    """Konuğun içinde salt okunur komut; çıkış kodu 0 değilse None."""
+    """Konuğun içinde salt okunur, kısa komut; çıkış kodu 0 değilse None."""
     try:
         if tur == "ct":
             rc, out, _ = kos("pct", "exec", no, "--", *a, sure=40)
@@ -784,10 +840,20 @@ def icerde(tur, no, *a):
     return str(j.get("out-data", "")) if j.get("exitcode") == 0 else None
 
 
-def bolumler(no):
-    """VM'in içindeki bölümler: {bağlama noktası: GB}"""
-    out = icerde("vm", no, "lsblk", "-bPno", "SIZE,MOUNTPOINT")
+def lsblk(no):
+    return icerde("vm", no, "lsblk", "-bPno", "NAME,TYPE,PKNAME,SIZE,MOUNTPOINT")
+
+
+def bolumler(out):
+    """lsblk çıktısı → VM'in içindeki bölümler: {bağlama noktası: GB}"""
     return None if out is None else {y: int(b) / GB for b, y in re.findall(r'SIZE="(\d+)" MOUNTPOINT="([^"]+)"', out)}
+
+
+def kullanilmayan(out):
+    """lsblk çıktısı → açılış diskinin hiçbir bölüme katılmamış alanı (GB)"""
+    r = re.findall(r'^NAME="([^"]+)" TYPE="(disk|part)" PKNAME="([^"]*)" SIZE="(\d+)" MOUNTPOINT="([^"]*)"', out or "", re.M)
+    disk = next((ust for _, _, ust, _, yol in r if yol == "/boot/efi"), "")
+    return max(0, sum(int(b) for ad, tur, _, b, _ in r if tur == "disk" and ad == disk) - sum(int(b) for _, tur, ust, b, _ in r if tur == "part" and ust == disk)) // GB
 
 
 def beklenen(bilgi):
@@ -797,11 +863,11 @@ def beklenen(bilgi):
     return {"/boot/efi": 1, "/boot": 2, **{yol or "[SWAP]": tam(bilgi.get(ad)) or None for ad, yol in BOLUM}}
 
 
-def kontrol(tur, no, bilgi):
+def kontrol(tur, no, bilgi, disk):
     """→ [{id, result, text}]; result: ok | problem | unreadable"""
     def satir(ad, out, kotu):
         return {"id": ad, "result": "unreadable" if out is None else "problem" if kotu else "ok", "text": temiz(" ".join(kotu or [])).strip()}
-    var = bolumler(no) if tur == "vm" else None
+    var = bolumler(disk)
     r = [] if tur == "ct" else [satir("partitions", var, [y for y, g in beklenen(bilgi).items() if y not in (var or {}) or (g and var[y] != g)])]
     out = icerde(tur, no, "/usr/sbin/sshd", "-T")
     r.append({**satir("ssh_password", out, [] if re.search(r"^passwordauthentication no$", out or "", re.M) else ["x"]), "text": ""})
@@ -852,7 +918,7 @@ def bitir(i):
         if time.monotonic() > son:
             raise Hata("VM %s açıldı ama %d saniyede yanıt vermedi; ISO'lar yerinde bırakıldı. Proxmox konsoluna bakın: \"Continue with autoinstall?\" sorusu duruyorsa yes yazın, kurulum bitince yeniden deneyin." % (no, bekle))
         time.sleep(min(5, bekle / 5 + 0.01))
-    if not set(beklenen(c["bilgi"])) <= set(bolumler(no) or {}):                     # canlı kurulum ortamında bu noktalar bağlı değildir
+    if not set(beklenen(c["bilgi"])) <= set(bolumler(lsblk(no)) or {}):                     # canlı kurulum ortamında bu noktalar bağlı değildir
         raise Hata("VM %s yanıt veriyor ama kurulan bölümler görünmüyor; ISO'lar yerinde bırakıldı." % no)
     if iso:
         rc, _, err = kos("qm", "set", no, "--ide2", "none,media=cdrom", "--ide3", "none,media=cdrom")
@@ -872,7 +938,7 @@ def oku():
     for tur, no, m in konuklar():
         acik = m.get("status") == "running"
         g = {"kind": tur, "id": no, "name": temiz(m.get("name") or ""), "running": acik, "mine": bizim(tur, m), "stage": "", "cores": tam(m.get("cpus")), "memory": tam(m.get("maxmem")) // 1024 ** 2,
-             "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no)}
+             "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no), "unused": 0}
         if g["mine"]:
             c = ayar(tur, no)
             cevap = acik and (tur == "ct" or yanit(no))
@@ -882,7 +948,8 @@ def oku():
                 g["stage"] = ("installing" if acik and not cevap else "finish") if ayar_isosu(c, no) else "ready"
             g["user"], g["key"], g["ip"] = temiz(c["bilgi"].get("kullanici", "")), temiz(c["bilgi"].get("anahtar", "")), adres(tur, no) if cevap else ""
             if g["stage"] == "ready" and cevap:
-                g["hostKey"], g["checks"] = parmak_izi(tur, no), kontrol(tur, no, c["bilgi"])
+                disk = lsblk(no) if tur == "vm" else None
+                g["hostKey"], g["checks"], g["unused"] = parmak_izi(tur, no), kontrol(tur, no, c["bilgi"], disk), kullanilmayan(disk)
         r.append(g)
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],

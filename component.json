@@ -96,7 +96,7 @@
       "confirm_in_app": true,
       "warnings": [
         "Yalnız yazılan değerler değişir. Çalışan VM'de işlemci ve bellek yeniden başlatınca geçerli olur.",
-        "Disk yalnız büyür, geri küçültülemez. VM'in içindeki bölüm kendiliğinden büyümez."
+        "Disk yalnız büyür, geri küçültülemez. KeyLab'ın kurduğu VM açıksa içindeki bölüm de büyür; başka VM'lerde kendiliğinden büyümez."
       ],
       "outputs": {
         "dir_var": "proxmox_scan_dir",
@@ -490,7 +490,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "Yalnız resize okur: `cekirdek=4 bellek=8192 disk=100` (bellek MB, disk GB); yazılmayan değişmez. KeyLab doldurur"
+      "description": "Yalnız resize okur: `cekirdek=4 bellek=8192 disk=100` (bellek MB, disk GB; yazılmayan değişmez) ya da `bolum` (diskteki boş alanı VM'in bölümüne katar). KeyLab doldurur"
     },
     {
       "name": "proxmox_snapshot",
