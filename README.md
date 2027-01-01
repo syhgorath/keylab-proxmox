@@ -31,6 +31,8 @@
 | `iso_delete` | değiştirir | e/h | kullanılmayan Ubuntu Server ISO'sunu siler |
 | `settings` | değiştirir | e/h | sunucuyla birlikte başlama, container adresi, VM'e takılı ISO |
 | `disk_add` | değiştirir | e/h | yeni, boş disk ekler |
+| `disk_delete` | **geri alınamaz** | sunucu adı yazılır | kapalı konuğun ek diskini siler |
+| `storage_add` | değiştirir | e/h | NFS deposu ekler |
 | `clone` | değiştirir | e/h | kapalı konuğun tam kopyasını açar |
 | `backup_schedule` | değiştirir | e/h | zamanlanmış yedek açar |
 | `backup_schedule_delete` | değiştirir | e/h | zamanlamayı siler, yedekler durur |

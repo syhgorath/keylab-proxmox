@@ -1,0 +1,17 @@
+# Kapalı konuğun seçilen ek diskini içindekilerle siler; sonra yeniden okur.
+- name: Delete the extra disk
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete the extra disk
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: disksil
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.disk_delete"
