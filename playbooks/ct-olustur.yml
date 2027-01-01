@@ -1,0 +1,36 @@
+# Tek container açar (Debian ya da Ubuntu), kullanıcısını ve SSH'ını kurar; var olan konuklara dokunmaz. Sıra: denetle → parola sor → aç ve başlat → yeniden oku.
+# Parola ikinci oyunda sorulur: denetim başarısızsa hiç sorulmaz.
+- name: Check the request
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check the request
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: ctdenetle
+
+- name: Create the container
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  vars_prompt:
+    - name: proxmox_password
+      prompt: "Yeni container'ın parolası (sudo ve konsol için, en az 12 karakter, yazarken görünmez)"
+      private: true
+      confirm: true
+      unsafe: true                     # parolada {{ olabilir: şablon sayılmaz
+  tasks:
+    - name: Create and start
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: ctkur
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_password: ""
+        proxmox_result: "SSHPOCKET_RESULT proxmox.ct_create"

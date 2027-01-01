@@ -1,4 +1,4 @@
-# Proxmox motoru: konukları (VM, CT) okur, güç durumunu ve boyutunu değiştirir, Ubuntu VM'i açar, kurulumunu tamamlar, KeyLab'ın açtığı VM'i siler, snapshot ve yedek alır, geri yükler.
+# Proxmox motoru: konukları (VM, CT) okur, güç durumunu ve boyutunu değiştirir, Ubuntu VM'i ve container açar, kurulumu tamamlar, KeyLab'ın açtığını siler, snapshot ve yedek alır, geri yükler.
 # Şema ve kurallar: docs/sema.md. Betik ve isteği (ISTEK, JSON metni) stdin'den gelir: parola ne komut satırında ne günlükte görünür.
 import base64
 import hashlib
@@ -12,7 +12,7 @@ import tempfile
 import time
 
 KOK = os.environ.get("MOTOR_ROOT", "")            # yalnız test
-ETIKET, VG, GB, SEMA = "keylab-vm", "sistem", 1024 ** 3, 1
+ETIKET, VG, GB, SEMA = {"vm": "keylab-vm", "ct": "keylab-ct"}, "sistem", 1024 ** 3, 1
 UZUN = 12 * 3600                                  # yedek ve geri yükleme: büyük disk saatler sürebilir
 KOMUT = {"vm": ("qemu", "qm"), "ct": ("lxc", "pct")}        # tür → (API yolu, komut); yeni iş iki türde de buradan geçer
 os.environ["LC_ALL"] = "C"
@@ -24,6 +24,7 @@ DEPO = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
 KOPRU = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,14}")
 ISO = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}:iso/[A-Za-z0-9_.+-]{1,200}\.iso")
 UBUNTU = re.compile(r"ubuntu-[0-9.]+-live-server-amd64[A-Za-z0-9_.+-]*\.iso")
+SABLON = re.compile(r"(?:debian-(?:1[2-9]|[2-9][0-9])|ubuntu-(?:2[2-9]|[3-9][0-9])\.(?:04|10))-standard_[A-Za-z0-9.+~-]{1,60}_amd64\.tar\.(?:zst|gz|xz)")
 ANAHTAR = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) ([A-Za-z0-9+/]{40,}={0,3})")
 SNAP, SNAP_OZEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{1,39}"), {"current", "pending", "vzdump"}   # Proxmox'un kendi kullandığı adlar
 # dosya yedeği (vzdump) ya da Proxmox Backup Server yedeği
@@ -98,9 +99,9 @@ def donanim():
 
 def ortam():
     """Yeni VM için gereken her şey: depolar, ISO'lar, köprüler, sınırlar."""
-    d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "iso": [], "ag": []}
+    d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "sablon": {}, "iso": [], "ag": []}
     for ad, (tur, bos, toplam) in depolar().items():
-        for icerik, yer in (("images", "depo"), ("rootdir", "ct"), ("backup", "yedek")):
+        for icerik, yer in (("images", "depo"), ("rootdir", "ct"), ("backup", "yedek"), ("vztmpl", "sablon")):
             if icerik in tur:
                 o[yer][ad] = (bos, toplam)
         if "iso" in tur:
@@ -115,11 +116,9 @@ def ortam():
     return o
 
 
-def istek_coz(metin):
-    """`ad=web1 cekirdek=2 …` → sözlük; bilinmeyen, eksik ya da yinelenen alan reddedilir."""
-    v, lvm = {}, "duzen=lvm" in metin.split()
-    boyutlar = [b[0] for b in BOLUM] if lvm else []
-    alanlar = ["no", "ad", "kullanici", "tur", "cekirdek", "bellek", "disk", "depo", "iso", "ag", "duzen"] + boyutlar
+def istek_ayir(metin, alanlar, sayilar):
+    """`ad=web1 cekirdek=2 …` → sözlük; bilinmeyen, eksik ya da yinelenen alan reddedilir. Ortak alanlar da burada denetlenir."""
+    v = {}
     for parca in metin.split():
         k, esit, deger = parca.partition("=")
         if not esit or k not in alanlar or k in v or not deger:
@@ -128,22 +127,31 @@ def istek_coz(metin):
     eksik = [a for a in alanlar if a not in v]
     if eksik:
         raise Hata("İstekte eksik alan var: %s" % ", ".join(eksik))
-    for k in ["no", "cekirdek", "bellek", "disk"] + boyutlar:
+    for k in sayilar:
         if not re.fullmatch(r"[1-9][0-9]{0,8}", v[k]):
             raise Hata("%s pozitif bir tam sayı olmalı." % k)
         v[k] = int(v[k])
     if not AD.fullmatch(v["ad"]):
-        raise Hata("VM adı küçük harf, rakam ve tireden oluşmalı.")
+        raise Hata("Ad küçük harf, rakam ve tireden oluşmalı.")
     if not KULLANICI.fullmatch(v["kullanici"]) or v["kullanici"] in RESERVED:
         raise Hata("Bu kullanıcı adı kullanılamaz: %s" % v["kullanici"][:40])
+    if not DEPO.fullmatch(v["depo"]) or not KOPRU.fullmatch(v["ag"]):
+        raise Hata("Depo ya da ağ adı geçersiz.")
+    if not 100 <= v["no"] <= 999999999:
+        raise Hata("Numara 100 ya da daha büyük olmalı.")
+    return v
+
+
+def istek_coz(metin):
+    lvm = "duzen=lvm" in metin.split()
+    boyutlar = [b[0] for b in BOLUM] if lvm else []
+    v = istek_ayir(metin, ["no", "ad", "kullanici", "tur", "cekirdek", "bellek", "disk", "depo", "iso", "ag", "duzen"] + boyutlar, ["no", "cekirdek", "bellek", "disk"] + boyutlar)
     if v["tur"] not in ("docker", "sunucu"):
         raise Hata("Tür docker ya da sunucu olmalı.")
     if v["duzen"] not in ("lvm", "tek"):
         raise Hata("Düzen lvm ya da tek olmalı.")
-    if not DEPO.fullmatch(v["depo"]) or not KOPRU.fullmatch(v["ag"]) or not ISO.fullmatch(v["iso"]):
-        raise Hata("Depo, ağ ya da ISO adı geçersiz.")
-    if not 100 <= v["no"] <= 999999999:
-        raise Hata("VM numarası 100 ya da daha büyük olmalı.")
+    if not ISO.fullmatch(v["iso"]):
+        raise Hata("ISO adı geçersiz.")
     if lvm:                                                                        # başka alt sınır yok: küçük disk uyarısı KeyLab'dadır
         v["bos"] = v["disk"] - SABIT - sum(v[b] for b in boyutlar)
         if v["bos"] < 1:
@@ -151,35 +159,157 @@ def istek_coz(metin):
     return v
 
 
-def denetle(i):
-    v = istek_coz(str(i.get("istek", "")))
+def kapasite(cekirdek, mb):
+    bellek, var = donanim()
+    if var and cekirdek > var:
+        raise Hata("Bu sunucuda %d işlemci çekirdeği var." % var)
+    if bellek and mb >= (bellek + 1) * 1024:                                        # MemTotal'ın küsuru atılmıştır
+        raise Hata("Bu sunucuda %d GB bellek var." % bellek)
+
+
+def yer_denetle(v, o, yer, mb):
+    """VM ve container açmanın ortak denetimi."""
+    if o["kume"]:
+        raise Hata("Bu Proxmox bir kümenin parçası; yalnız tek sunucu destekleniyor.")
+    if v["ag"] not in o["ag"]:
+        raise Hata("Ağ köprüsü yok: %s" % v["ag"])
+    if v["depo"] not in o[yer]:
+        raise Hata("Depo etkin değil ya da %s diski tutamıyor: %s" % ("VM" if yer == "depo" else "container", v["depo"]))
+    kapasite(v["cekirdek"], mb)
+    if any(m.get("name") == v["ad"] for yol, _ in KOMUT.values() for m in api("/nodes/%s/%s" % (dugum(), yol))):
+        raise Hata("%s adında bir VM ya da container zaten var." % v["ad"])
+    if kos("pvesh", "get", "/cluster/nextid", "--vmid", str(v["no"]))[0]:
+        raise Hata("%d numarası dolu. Var olana dokunulmadı; yeniden okuyup deneyin." % v["no"])
+
+
+def anahtar_denetle(i):
     if not ANAHTAR.fullmatch(str(i.get("anahtar", ""))):
         raise Hata("SSH açık anahtarı geçersiz (tür ve gövde, açıklamasız tek satır).")
+
+
+def denetle(i):
+    v = istek_coz(str(i.get("istek", "")))
+    anahtar_denetle(i)
     o = ortam()
     if not o["kvm"]:
         raise Hata("Bu sunucuda donanım sanallaştırması (KVM) kapalı, VM çalışmaz. Proxmox'un kendisi bir VM ise dış tarafta iç içe sanallaştırmayı açın.")
-    if o["kume"]:
-        raise Hata("Bu Proxmox bir kümenin parçası; yalnız tek sunucu destekleniyor.")
     if v["iso"] not in o["iso"]:
         raise Hata("Ubuntu Server ISO'su bulunamadı: %s" % v["iso"])
-    if v["ag"] not in o["ag"]:
-        raise Hata("Ağ köprüsü yok: %s" % v["ag"])
-    if v["depo"] not in o["depo"]:
-        raise Hata("Depo etkin değil ya da VM diski tutamıyor: %s" % v["depo"])
-    if o["cekirdek"] and v["cekirdek"] > o["cekirdek"]:
-        raise Hata("Bu sunucuda %d işlemci çekirdeği var." % o["cekirdek"])
-    if o["bellek"] and v["bellek"] > o["bellek"]:
-        raise Hata("Bu sunucuda %d GB bellek var." % o["bellek"])
-    if any(m.get("name") == v["ad"] for m in api("/nodes/%s/qemu" % dugum())):
-        raise Hata("%s adında bir VM zaten var." % v["ad"])
-    rc, _, _ = kos("pvesh", "get", "/cluster/nextid", "--vmid", str(v["no"]))
-    if rc:
-        raise Hata("%d numarası dolu. Var olan VM'e dokunulmadı; yeniden okuyup deneyin." % v["no"])
+    yer_denetle(v, o, "depo", v["bellek"] * 1024)
     v["ayar"] = "%s:iso/keylab-ayar-%d.iso" % (v["iso"].split(":")[0], v["no"])
     v["ayar_yolu"] = ayar_yolu(v["ayar"])
     if os.path.lexists(v["ayar_yolu"]):
         raise Hata("Ayar ISO'su zaten var, üstüne yazılmadı: %s" % v["ayar"])
     return v
+
+
+def sablonlar(depo):
+    """→ {şablon adı: birim, indirilmemişse boş}: depolardakiler ve Proxmox'un kendi listesindekiler (yalnız Debian ve Ubuntu)"""
+    r = {}
+    try:
+        for s in api("/nodes/%s/aplinfo" % dugum()):
+            if SABLON.fullmatch(str(s.get("template", ""))):
+                r[s["template"]] = ""
+    except Hata:                                                                    # liste hiç indirilmemiş olabilir; depodakiler yeter
+        pass
+    for ad in depo:
+        for s in api("/nodes/%s/storage/%s/content" % (dugum(), ad), "--content", "vztmpl"):
+            birim = str(s.get("volid", ""))
+            if SABLON.fullmatch(birim.partition(":vztmpl/")[2]):
+                r[birim.partition(":vztmpl/")[2]] = birim
+    return r
+
+
+def ct_denetle(i):
+    v = istek_ayir(str(i.get("istek", "")), ["no", "ad", "kullanici", "cekirdek", "bellek", "disk", "depo", "sablon", "ag"], ["no", "cekirdek", "bellek", "disk"])
+    anahtar_denetle(i)
+    if v["bellek"] < 64:
+        raise Hata("Bellek en az 64 MB olmalı.")
+    o = ortam()
+    yer_denetle(v, o, "ct", v["bellek"])
+    hepsi = sablonlar(o["sablon"])
+    if v["sablon"] not in hepsi:
+        raise Hata("Container şablonu bulunamadı: %s" % temiz(v["sablon"])[:80])
+    v["birim"] = hepsi[v["sablon"]]
+    if not v["birim"]:
+        if not o["sablon"]:
+            raise Hata("Şablon indirilecek depo yok: Proxmox'ta bir deponun içeriğine Container template ekleyin.")
+        v["inecek"] = "local" if "local" in o["sablon"] else sorted(o["sablon"])[0]
+    return v
+
+
+def ct_ozet(v):
+    print("Container %d (%s): %d çekirdek, %d MB bellek, %d GB disk (%s), ağ %s" % (v["no"], v["ad"], v["cekirdek"], v["bellek"], v["disk"], v["depo"], v["ag"]))
+    print("Şablon: %s%s, kullanıcı %s, SSH yalnız anahtarla" % (v["sablon"], "" if v["birim"] else " (önce indirilecek)", v["kullanici"]))
+
+
+# container'ın içinde bash'in stdin'inden koşar: parola özeti komut satırında görünmez. Değerler denetlenmiştir, tırnak taşıyamaz.
+CT_KUR = r"""set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive LC_ALL=C
+timeout 60 systemctl is-system-running --wait >/dev/null 2>&1 </dev/null || true
+if ! command -v sudo >/dev/null || ! command -v sshd >/dev/null; then
+    for n in 1 2 3 4 5 6; do
+        apt-get update -qq >/dev/null 2>&1 </dev/null && apt-get install -y -qq sudo openssh-server >/dev/null 2>&1 </dev/null && break
+        sleep 5
+    done
+    command -v sudo >/dev/null && command -v sshd >/dev/null || { echo "sudo kurulamadı; container internete çıkamıyor olabilir" >&2; exit 1; }
+fi
+id -u "@K@" >/dev/null 2>&1 || useradd -m -s /bin/bash "@K@"
+usermod -aG sudo "@K@"
+printf '%s
+' '@K@:@O@' | chpasswd -e
+ev=$(getent passwd "@K@" | cut -d: -f6)
+install -d -m 700 -o "@K@" -g "@K@" "$ev/.ssh"
+printf '%s
+' '@A@' > "$ev/.ssh/authorized_keys"
+chown "@K@:@K@" "$ev/.ssh/authorized_keys"; chmod 600 "$ev/.ssh/authorized_keys"
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+' > /etc/ssh/sshd_config.d/10-keylab.conf
+mkdir -p /run/sshd; sshd -t
+systemctl try-reload-or-restart ssh </dev/null
+"""
+
+
+def ct_kur(i):
+    v = ct_denetle(i)
+    ozet, no = parola_ozeti(i), str(v["no"])
+    if not v["birim"]:
+        print("Şablon indiriliyor: %s" % v["sablon"])
+        rc, _, err = kos("pveam", "download", v["inecek"], v["sablon"], sure=3600)
+        if rc:
+            raise Hata("Şablon indirilemedi: %s" % sebep(err))
+        v["birim"] = "%s:vztmpl/%s" % (v["inecek"], v["sablon"])
+    aciklama = "keylab kullanici=%s anahtar=%s" % (v["kullanici"], anahtar_izi(i["anahtar"]))
+    rc, _, err = kos("pct", "create", no, v["birim"], "--hostname", v["ad"], "--tags", ETIKET["ct"], "--description", aciklama, "--unprivileged", "1", "--features", "nesting=1",
+                     "--cores", str(v["cekirdek"]), "--memory", str(v["bellek"]), "--swap", "512", "--rootfs", "%s:%d" % (v["depo"], v["disk"]),
+                     "--net0", "name=eth0,bridge=%s,ip=dhcp" % v["ag"], sure=1800)
+    if rc:
+        raise Hata("Container açılamadı: %s" % sebep(err))
+    yarim = " Container %s yarım kaldı; kartından silip yeniden deneyin." % no
+    rc, _, err = kos("pct", "start", no, sure=300)
+    if rc:
+        raise Hata("Container başlatılamadı: %s.%s" % (sebep(err), yarim))
+    betik = CT_KUR.replace("@K@", v["kullanici"]).replace("@O@", ozet).replace("@A@", i["anahtar"])
+    rc, _, err = kos("pct", "exec", no, "--", "/bin/bash", "-s", stdin=betik, sure=900)
+    if rc:
+        raise Hata("Kullanıcı ve SSH kurulamadı: %s.%s" % (sebep(err), yarim))
+    rc, _, err = kos("pct", "set", no, "--description", aciklama + " hazir=1")       # kart ancak bundan sonra "hazır" sayar
+    if rc:
+        raise Hata("Container kuruldu ama işaretlenemedi: %s.%s" % (sebep(err), yarim))
+    print("Container %s (%s) kuruldu ve açık." % (no, v["ad"]))
+
+
+def parola_ozeti(i):
+    parola = str(i.get("parola") or "")
+    if not 12 <= len(parola) <= 200 or not parola.isprintable():
+        raise Hata("Parola en az 12 karakter olmalı. Hiçbir şey yapılmadı.")
+    rc, ozet, err = kos("openssl", "passwd", "-6", "-stdin", stdin=parola + "\n")
+    if rc or not re.fullmatch(r"\$6\$[./A-Za-z0-9]+\$[./A-Za-z0-9]+", ozet.strip()):
+        raise Hata("Parola özeti üretilemedi: %s" % sebep(err))
+    return ozet.strip()
 
 
 def ayar_yolu(birim):
@@ -229,18 +359,13 @@ def autoinstall(v, ozet, anahtar):
 
 
 def kur(i):
-    parola = str(i.get("parola") or "")
-    if not 12 <= len(parola) <= 200 or not parola.isprintable():
-        raise Hata("Parola en az 12 karakter olmalı. Hiçbir şey yapılmadı.")
     v = denetle(i)
-    rc, ozet, err = kos("openssl", "passwd", "-6", "-stdin", stdin=parola + "\n")
-    if rc or not ozet.startswith("$6$"):
-        raise Hata("Parola özeti üretilemedi: %s" % sebep(err))
+    ozet = parola_ozeti(i)
     gecici = tempfile.mkdtemp(prefix="keylab-vm.")
     try:
         os.mkdir(gecici + "/icerik")
         with open(gecici + "/icerik/user-data", "w", encoding="utf-8") as f:       # JSON, YAML'ın alt kümesidir: kaçış sorunu olmaz
-            f.write("#cloud-config\n" + json.dumps(autoinstall(v, ozet.strip(), i["anahtar"]), indent=1) + "\n")
+            f.write("#cloud-config\n" + json.dumps(autoinstall(v, ozet, i["anahtar"]), indent=1) + "\n")
         with open(gecici + "/icerik/meta-data", "w", encoding="utf-8") as f:
             f.write("instance-id: keylab-%d-%d\n" % (v["no"], time.time()))
         rc, _, err = kos("genisoimage", "-quiet", "-iso-level", "3", "-J", "-R", "-V", "cidata", "-o", gecici + "/ayar.iso", gecici + "/icerik")
@@ -257,7 +382,7 @@ def kur(i):
     aciklama = " ".join(["keylab kullanici=%s tur=%s duzen=%s" % (v["kullanici"], v["tur"], v["duzen"])] + ["%s=%d" % (b[0], v[b[0]]) for b in BOLUM if b[0] in v])
     aciklama += " anahtar=" + anahtar_izi(i["anahtar"])                              # KeyLab VM'i eklerken hangi anahtarı kullanacağını bundan bulur
     no = str(v["no"])
-    rc, _, err = kos("qm", "create", no, "--name", v["ad"], "--tags", ETIKET, "--description", aciklama, "--ostype", "l26", "--machine", "q35", "--bios", "ovmf",
+    rc, _, err = kos("qm", "create", no, "--name", v["ad"], "--tags", ETIKET["vm"], "--description", aciklama, "--ostype", "l26", "--machine", "q35", "--bios", "ovmf",
                      "--efidisk0", v["depo"] + ":1,efitype=4m,pre-enrolled-keys=1", "--cores", str(v["cekirdek"]), "--cpu", "host", "--memory", str(v["bellek"] * 1024),
                      "--agent", "enabled=1", "--scsihw", "virtio-scsi-single", "--scsi0", "%s:%d,discard=on,iothread=1" % (v["depo"], v["disk"]),
                      "--net0", "virtio,bridge=" + v["ag"], "--ide2", v["iso"] + ",media=cdrom", "--ide3", v["ayar"] + ",media=cdrom",
@@ -280,7 +405,7 @@ def tam(x):
 
 
 def bizim(tur, m):
-    return tur == "vm" and ETIKET in re.split(r"[;, ]", str(m.get("tags") or ""))
+    return ETIKET[tur] in re.split(r"[;, ]", str(m.get("tags") or ""))
 
 
 def konuklar():
@@ -325,11 +450,11 @@ def guc(i):
 def sil(i):
     tur, no, m = konuk(i)
     if not bizim(tur, m):
-        raise Hata("%s KeyLab'ın açtığı bir VM değil; buradan silinmez." % no)
+        raise Hata("%s KeyLab'dan açılmadı; buradan silinmez." % no)
     if m.get("status") != "stopped":
         raise Hata("%s açık. Önce kapatın." % m.get("name"))
-    iso = ayar_isosu(ayar(no), no)
-    rc, _, err = kos("qm", "destroy", no, "--purge", "1", sure=600)
+    iso = ayar_isosu(ayar(tur, no), no)
+    rc, _, err = kos(KOMUT[tur][1], "destroy", no, "--purge", "1", sure=600)
     if rc:
         raise Hata("%s (%s): %s" % (m.get("name"), no, sebep(err)))
     if iso:
@@ -370,14 +495,13 @@ def boyut(i):
         v[b.group(1)] = int(b.group(2))
     if not v:
         raise Hata("Değişecek bir şey yazılmadı.")
-    c, (bellek, cekirdek) = api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no)), donanim()
+    c = api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no))
     if bizim(tur, m) and ayar_isosu(c, no):
         raise Hata("%s: önce kurulumu tamamlayın." % kim)
     ayarlar, acik = [], m.get("status") == "running"
+    kapasite(v.get("cekirdek", 0), v.get("bellek", 0))
     if "cekirdek" in v:
         n, soket = v["cekirdek"], tam(c.get("sockets")) or 1
-        if cekirdek and n > cekirdek:
-            raise Hata("Bu sunucuda %d işlemci çekirdeği var." % cekirdek)
         if c.get("vcpus") or (tur == "ct" and c.get("cpulimit")):
             raise Hata("%s: Proxmox'ta ayrı bir işlemci sınırı (vcpus ya da cpulimit) ayarlı; çekirdek sayısını Proxmox ekranından değiştirin." % kim)
         if n % soket:
@@ -386,8 +510,6 @@ def boyut(i):
     if "bellek" in v:
         if v["bellek"] < 64:
             raise Hata("Bellek en az 64 MB olmalı.")
-        if bellek and v["bellek"] > (bellek + 1) * 1024:                            # MemTotal'ın küsuru atılmıştır
-            raise Hata("Bu sunucuda %d GB bellek var." % bellek)
         if tur == "ct" and acik and v["bellek"] <= tam(m.get("mem")) // 1024 ** 2:  # CT'de hemen geçerli olur: kullanılanın altı işlemleri öldürür
             raise Hata("%s şu an %d MB kullanıyor; bundan az verilemez. Önce kapatın." % (kim, tam(m.get("mem")) // 1024 ** 2))
         ayarlar += ["--memory", str(v["bellek"])]
@@ -439,7 +561,7 @@ def snapshot(i):
     if is_ == "al":
         if var:
             raise Hata("%s: %s adında bir snapshot zaten var." % (kim, ad))
-        if bizim(tur, m) and ayar_isosu(ayar(no), no):                              # ISO sonra silinir: bu snapshot'a dönen VM açılmazdı
+        if bizim(tur, m) and ayar_isosu(ayar(tur, no), no):                              # ISO sonra silinir: bu snapshot'a dönen VM açılmazdı
             raise Hata("%s: önce kurulumu tamamlayın." % kim)
         komut, metin = ["snapshot", no, ad], "snapshot alındı: %s. Bellek kaydedilmedi, yalnız diskler ve ayarlar." % ad
     elif not var:
@@ -474,7 +596,7 @@ def yedek_al(i):
     depo, kim = str(i.get("depo", "")), "%s (%s)" % (m.get("name"), no)
     if "backup" not in depolar().get(depo, ([],))[0]:
         raise Hata("Depo etkin değil ya da yedek tutmuyor: %s" % temiz(depo))
-    if bizim(tur, m) and ayar_isosu(ayar(no), no):                                  # yedek, sonra silinecek ayar ISO'suna bağlı kalırdı
+    if bizim(tur, m) and ayar_isosu(ayar(tur, no), no):                                  # yedek, sonra silinecek ayar ISO'suna bağlı kalırdı
         raise Hata("%s: önce kurulumu tamamlayın." % kim)
     # --remove 0: deponun saklama kuralı eski yedekleri bu sırada silmesin
     rc, out, err = kos("vzdump", no, "--storage", depo, "--mode", "snapshot", "--compress", "zstd", "--remove", "0", "--notes-template", "{{guestname}}", sure=UZUN)
@@ -551,11 +673,11 @@ def ayar_sil(iso):
         os.unlink(yol)
 
 
-def ayar(no):
-    """KeyLab'ın açtığı VM'in ayarı; etiketi olmayan VM reddedilir."""
-    c = api("/nodes/%s/qemu/%s/config" % (dugum(), no))
-    if not bizim("vm", c):
-        raise Hata("%s KeyLab'ın açtığı bir VM değil, dokunulmadı." % no)
+def ayar(tur, no):
+    """KeyLab'ın açtığı konuğun ayarı; etiketi olmayan reddedilir."""
+    c = api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no))
+    if not bizim(tur, c):
+        raise Hata("%s KeyLab'dan açılmadı, dokunulmadı." % no)
     c["bilgi"] = dict(p.split("=", 1) for p in str(c.get("description", "")).split() if "=" in p)
     return c
 
@@ -579,9 +701,12 @@ def yanit(no):
         return False
 
 
-def icerde(no, *a):
-    """VM'in içinde salt okunur komut; çıkış kodu 0 değilse None."""
+def icerde(tur, no, *a):
+    """Konuğun içinde salt okunur komut; çıkış kodu 0 değilse None."""
     try:
+        if tur == "ct":
+            rc, out, _ = kos("pct", "exec", no, "--", *a, sure=40)
+            return None if rc else out
         rc, out, _ = kos("qm", "guest", "exec", no, "--timeout", "20", "--", *a, sure=40)
         j = json.loads(out) if not rc else {}
     except (Hata, ValueError):
@@ -591,7 +716,7 @@ def icerde(no, *a):
 
 def bolumler(no):
     """VM'in içindeki bölümler: {bağlama noktası: GB}"""
-    out = icerde(no, "lsblk", "-bPno", "SIZE,MOUNTPOINT")
+    out = icerde("vm", no, "lsblk", "-bPno", "SIZE,MOUNTPOINT")
     return None if out is None else {y: int(b) / GB for b, y in re.findall(r'SIZE="(\d+)" MOUNTPOINT="([^"]+)"', out)}
 
 
@@ -602,46 +727,49 @@ def beklenen(bilgi):
     return {"/boot/efi": 1, "/boot": 2, **{yol or "[SWAP]": tam(bilgi.get(ad)) or None for ad, yol in BOLUM}}
 
 
-def kontrol(no, bilgi):
+def kontrol(tur, no, bilgi):
     """→ [{id, result, text}]; result: ok | problem | unreadable"""
     def satir(ad, out, kotu):
         return {"id": ad, "result": "unreadable" if out is None else "problem" if kotu else "ok", "text": temiz(" ".join(kotu or [])).strip()}
-    var = bolumler(no)
-    r = [satir("partitions", var, [y for y, g in beklenen(bilgi).items() if y not in (var or {}) or (g and var[y] != g)])]
-    out = icerde(no, "sshd", "-T")
+    var = bolumler(no) if tur == "vm" else None
+    r = [] if tur == "ct" else [satir("partitions", var, [y for y, g in beklenen(bilgi).items() if y not in (var or {}) or (g and var[y] != g)])]
+    out = icerde(tur, no, "/usr/sbin/sshd", "-T")
     r.append({**satir("ssh_password", out, [] if re.search(r"^passwordauthentication no$", out or "", re.M) else ["x"]), "text": ""})
-    out = icerde(no, "systemctl", "--failed", "--no-legend", "--plain")
+    out = icerde(tur, no, "systemctl", "--failed", "--no-legend", "--plain")
     r.append(satir("services", out, [s.split()[0] for s in (out or "").splitlines() if s.split()][:10]))
     return r
 
 
-def adres(no):
-    rc, out, _ = kos("qm", "guest", "cmd", no, "network-get-interfaces", sure=20)
+def adres(tur, no):
     try:
-        ag = json.loads(out) if not rc else []
-    except ValueError:
+        if tur == "ct":
+            ag = api("/nodes/%s/lxc/%s/interfaces" % (dugum(), no))
+        else:
+            rc, out, _ = kos("qm", "guest", "cmd", no, "network-get-interfaces", sure=20)
+            ag = json.loads(out) if not rc else []
+    except (Hata, ValueError):
         ag = []
     for n in ag:
         if re.match(r"lo$|docker|br-|veth", str(n.get("name", ""))):
             continue
         for a in n.get("ip-addresses") or []:
             ip = str(a.get("ip-address", ""))
-            if a.get("ip-address-type") == "ipv4" and re.fullmatch(r"[0-9.]{7,15}", ip) and not ip.startswith(("127.", "169.254.")):
+            if a.get("ip-address-type") in ("ipv4", "inet") and re.fullmatch(r"[0-9.]{7,15}", ip) and not ip.startswith(("127.", "169.254.")):
                 return ip
     return ""
 
 
-def parmak_izi(no):
-    out = icerde(no, "cat", "/etc/ssh/ssh_host_ed25519_key.pub") or ""
+def parmak_izi(tur, no):
+    out = icerde(tur, no, "cat", "/etc/ssh/ssh_host_ed25519_key.pub") or ""
     return anahtar_izi(out) if out.startswith("ssh-ed25519 ") else ""
 
 
 def bitir(i):
     tur, no, m = konuk(i)
     bekle = int(os.environ.get("MOTOR_BEKLE", "300"))
-    if not bizim(tur, m):
+    if tur != "vm" or not bizim(tur, m):
         raise Hata("%s KeyLab'ın açtığı bir VM değil, dokunulmadı." % no)
-    c = ayar(no)
+    c = ayar(tur, no)
     iso = ayar_isosu(c, no)
     if durum(no) == "running" and not yanit(no):
         raise Hata("VM %s açık ama yanıt vermiyor: kurulum sürüyor olabilir. Proxmox konsoluna bakın; kurulum bitince VM kendini kapatır." % no)
@@ -658,7 +786,7 @@ def bitir(i):
         raise Hata("VM %s yanıt veriyor ama kurulan bölümler görünmüyor; ISO'lar yerinde bırakıldı." % no)
     if iso:
         rc, _, err = kos("qm", "set", no, "--ide2", "none,media=cdrom", "--ide3", "none,media=cdrom")
-        if rc or ayar_isosu(ayar(no), no):
+        if rc or ayar_isosu(ayar("vm", no), no):
             raise Hata("ISO'lar VM'den çıkarılamadı: %s" % sebep(err))
         ayar_sil(iso)
         print("ISO'lar çıkarıldı, parola özetini taşıyan ayar ISO'su silindi.")
@@ -676,22 +804,25 @@ def oku():
         g = {"kind": tur, "id": no, "name": temiz(m.get("name") or ""), "running": acik, "mine": bizim(tur, m), "stage": "", "cores": tam(m.get("cpus")), "memory": tam(m.get("maxmem")) // 1024 ** 2,
              "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no)}
         if g["mine"]:
-            c = ayar(no)
-            cevap = acik and yanit(no)
-            g["stage"] = ("installing" if acik and not cevap else "finish") if ayar_isosu(c, no) else "ready"
-            g["user"], g["key"], g["ip"] = temiz(c["bilgi"].get("kullanici", "")), temiz(c["bilgi"].get("anahtar", "")), adres(no) if cevap else ""
+            c = ayar(tur, no)
+            cevap = acik and (tur == "ct" or yanit(no))
+            if tur == "ct":
+                g["stage"] = "ready" if c["bilgi"].get("hazir") else "broken"
+            else:
+                g["stage"] = ("installing" if acik and not cevap else "finish") if ayar_isosu(c, no) else "ready"
+            g["user"], g["key"], g["ip"] = temiz(c["bilgi"].get("kullanici", "")), temiz(c["bilgi"].get("anahtar", "")), adres(tur, no) if cevap else ""
             if g["stage"] == "ready" and cevap:
-                g["hostKey"], g["checks"] = parmak_izi(no), kontrol(no, c["bilgi"])
+                g["hostKey"], g["checks"] = parmak_izi(tur, no), kontrol(tur, no, c["bilgi"])
         r.append(g)
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
-                      "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"],
+                      "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
                       "backups": yedekler(o["yedek"]), "guests": r}, ensure_ascii=False))
 
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
-    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
+    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i)}
     if not os.path.isdir(KOK + "/etc/pve"):

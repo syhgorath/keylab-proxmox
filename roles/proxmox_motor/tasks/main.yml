@@ -1,20 +1,20 @@
-# Motorun tek giriş noktası: proxmox_is = oku | denetle | kur | bitir | guc | boyut | sil | al | don | snapsil | yedekal | yedekac | yedekyaz | yedeksil. Varsayılan salt okunurdur.
+# Motorun tek giriş noktası: proxmox_is = oku | denetle | kur | ctdenetle | ctkur | bitir | guc | boyut | sil | al | don | snapsil | yedekal | yedekac | yedekyaz | yedeksil. Varsayılan salt okunurdur.
 # İstek stdin'de betiğin başına eklenir, görev no_log'dur: parola komut satırına, çıktıya ve sunucunun günlüğüne yazılmaz. Nedenler ayrı görevde gösterilir.
-- name: "Proxmox: {{ {'oku': 'read', 'denetle': 'check the request (nothing is written)', 'kur': 'create and start', 'bitir': 'finish the installation', 'guc': 'change the power state', 'boyut': 'change the size', 'sil': 'delete', 'al': 'take a snapshot', 'don': 'roll back', 'snapsil': 'delete the snapshot', 'yedekal': 'back up (this can take long)', 'yedekac': 'restore as a separate guest (this can take long)', 'yedekyaz': 'restore over the guest (this can take long)', 'yedeksil': 'delete the backup'}[proxmox_is | default('oku')] }}"
+- name: "Proxmox: {{ {'oku': 'read', 'denetle': 'check the request (nothing is written)', 'kur': 'create and start', 'ctdenetle': 'check the request (nothing is written)', 'ctkur': 'create, start and set up (the template may be downloaded first)', 'bitir': 'finish the installation', 'guc': 'change the power state', 'boyut': 'change the size', 'sil': 'delete', 'al': 'take a snapshot', 'don': 'roll back', 'snapsil': 'delete the snapshot', 'yedekal': 'back up (this can take long)', 'yedekac': 'restore as a separate guest (this can take long)', 'yedekyaz': 'restore over the guest (this can take long)', 'yedeksil': 'delete the backup'}[proxmox_is | default('oku')] }}"
   ansible.builtin.command:
     argv: [python3, -I, '-']
     stdin: |-
-      ISTEK = {{ {'is': proxmox_is | default('oku'), 'istek': proxmox_vm_spec | string, 'anahtar': proxmox_vm_key | string, 'konuk': proxmox_guest | string,
+      ISTEK = {{ {'is': proxmox_is | default('oku'), 'istek': (proxmox_ct_spec if proxmox_is | default('oku') in ['ctdenetle', 'ctkur'] else proxmox_vm_spec) | string, 'anahtar': proxmox_vm_key | string, 'konuk': proxmox_guest | string,
                   'guc': proxmox_power | string, 'boyut': proxmox_size | string, 'snapshot': proxmox_snapshot | string, 'yedek': proxmox_backup | string, 'depo': proxmox_store | string, 'parola': proxmox_password | default('', true) | string} | to_json | to_json }}
       {{ lookup('ansible.builtin.file', 'motor.py') }}
   register: proxmox_raw
-  changed_when: proxmox_is | default('oku') not in ['oku', 'denetle'] and proxmox_raw.rc | default(1) == 0
+  changed_when: proxmox_is | default('oku') not in ['oku', 'denetle', 'ctdenetle'] and proxmox_raw.rc | default(1) == 0
   failed_when: false                 # neden aşağıda tek cümleyle yazılır
   no_log: true
 
 - name: "Proxmox: stop with the reason"
   ansible.builtin.fail:
-    msg: "{{ {'oku': 'Proxmox okunamadı', 'denetle': 'Hiçbir şey yapılmadı', 'kur': 'Kurulamadı', 'bitir': 'Tamamlanamadı', 'guc': 'Yapılamadı', 'boyut': 'Değiştirilemedi', 'sil': 'Silinmedi', 'al': 'Snapshot alınamadı', 'don': 'Geri dönülemedi', 'snapsil': 'Snapshot silinemedi', 'yedekal': 'Yedek alınamadı', 'yedekac': 'Geri yüklenemedi', 'yedekyaz': 'Geri yüklenemedi', 'yedeksil': 'Yedek silinmedi'}[proxmox_is | default('oku')] }}: {{ proxmox_raw.stderr | default(proxmox_raw.msg | default(''), true) | trim }}"
+    msg: "{{ {'oku': 'Proxmox okunamadı', 'denetle': 'Hiçbir şey yapılmadı', 'kur': 'Kurulamadı', 'ctdenetle': 'Hiçbir şey yapılmadı', 'ctkur': 'Kurulamadı', 'bitir': 'Tamamlanamadı', 'guc': 'Yapılamadı', 'boyut': 'Değiştirilemedi', 'sil': 'Silinmedi', 'al': 'Snapshot alınamadı', 'don': 'Geri dönülemedi', 'snapsil': 'Snapshot silinemedi', 'yedekal': 'Yedek alınamadı', 'yedekac': 'Geri yüklenemedi', 'yedekyaz': 'Geri yüklenemedi', 'yedeksil': 'Yedek silinmedi'}[proxmox_is | default('oku')] }}: {{ proxmox_raw.stderr | default(proxmox_raw.msg | default(''), true) | trim }}"
   when: proxmox_raw.rc | default(1) != 0
 
 - name: "Proxmox: show what happened"

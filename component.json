@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "sshpocket_api": 1,
   "name": "Proxmox: sanal makineler ve container'lar",
-  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır, boyutunu değiştirir, snapshot'larını ve yedeklerini yönetir; otomatik kurulumla Ubuntu Server VM'i açar ve KeyLab'ın açtığı VM'leri siler.",
+  "description": "Proxmox VE sunucusundaki sanal makineleri ve container'ları okur, açıp kapatır, boyutunu değiştirir, snapshot'larını ve yedeklerini yönetir; otomatik kurulumla Ubuntu Server VM'i, şablondan Debian ya da Ubuntu container açar ve KeyLab'ın açtıklarını siler.",
   "runner": "ansible",
   "requires": {
     "control": {
@@ -164,6 +164,34 @@
         "prefix": "SSHPOCKET_RESULT proxmox.vm_finish"
       }
     },
+    "ct_create": {
+      "cmd": "ansible-playbook playbooks/ct-olustur.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_ct_spec",
+        "proxmox_vm_key"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Yeni bir container açar ve başlatır; var olanlara dokunmaz. Parolası terminalde sorulur. Şablon sunucuda yoksa Proxmox'un kendi listesinden indirilir.",
+        "İçinde sudo yetkili bir kullanıcı açar; SSH'a yalnız anahtarla girilir, root girişi kapatılır. sudo yoksa container'ın internetinden kurulur."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.ct_create"
+      }
+    },
     "delete": {
       "cmd": "ansible-playbook playbooks/sil.yml",
       "effects": [
@@ -177,8 +205,8 @@
       ],
       "risk_vars": [],
       "warnings": [
-        "Seçilen VM'i diskleri ve snapshot'larıyla birlikte siler. GERİ ALINAMAZ.",
-        "Yalnız KeyLab'ın açtığı, kapalı VM silinir. Alınmış yedeklere dokunulmaz."
+        "Seçilen VM ya da container'ı diskleri ve snapshot'larıyla birlikte siler. GERİ ALINAMAZ.",
+        "Yalnız KeyLab'ın açtığı, kapalı olan silinir. Alınmış yedeklere dokunulmaz."
       ],
       "outputs": {
         "dir_var": "proxmox_scan_dir",
@@ -402,11 +430,18 @@
       "description": "Yalnız vm_create okur: açılacak VM, `ad=web1 cekirdek=2 …` biçiminde (docs/sema.md). KeyLab doldurur"
     },
     {
+      "name": "proxmox_ct_spec",
+      "type": "string",
+      "default": "",
+      "group": "Proxmox",
+      "description": "Yalnız ct_create okur: açılacak container, `ad=dns cekirdek=1 …` biçiminde (docs/sema.md). KeyLab doldurur"
+    },
+    {
       "name": "proxmox_vm_key",
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "Yalnız vm_create okur: VM'e konacak SSH açık anahtarı (tür ve gövde). Özel anahtar reddedilir. KeyLab doldurur"
+      "description": "vm_create ve ct_create okur: içine konacak SSH açık anahtarı (tür ve gövde). Özel anahtar reddedilir. KeyLab doldurur"
     },
     {
       "name": "proxmox_guest",

@@ -13,10 +13,11 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `stores[]` | VM diski tutabilen etkin depolar: `name`, `free`, `total` (GB) |
 | `ctStores[]`, `backupStores[]` | container diski ve yedek tutabilen depolar, `stores[]` biçiminde |
 | `backups[]` | yedekler, yeniden eskiye: `vol` (Proxmox'taki adı), `kind`, `guest` (numara), `time` (Unix sn), `size` (MB), `note` (ilk satır), `protected` |
+| `templates[]` | container şablonları (Debian 12+, Ubuntu 22.04+; standard, amd64): `name`, `ready` (sunucuya indirilmiş mi) |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
-Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
+Konuk: `kind` (`vm`/`ct`), `id`, `name`, `running`, `mine` (KeyLab açtı mı), `cores`, `memory` ve `memoryUsed` (MB), `disk` (GB), `uptime` (sn), `snapshots[]` (yeniden eskiye; `name`, `time`: Unix sn, `ram`: bellek de kayıtlı mı, `ready`: yarım kalmamış), `pending` (yeniden başlatınca geçerli olacak ayar var mı). Yalnız `mine` olanlarda dolu: `stage` (`installing`, `finish`: kurulum ISO'ları takılı, `ready`, `broken`: yarım kalmış container), `user`, `ip`, `key` (VM'e konan SSH anahtarının parmak izi), `hostKey` (SSH sunucu anahtarının parmak izi), `checks[]` (`id`: `partitions`, `ssh_password`, `services`; `result`: `ok`, `problem`, `unreadable`; `text`).
 
 ## Hedef: `proxmox_guest`
 
@@ -51,6 +52,14 @@ Sıra: istek denetlenir (bir şey yazılmaz) → parola terminalde iki kez sorul
 
 `vm_finish` VM'i açar, kurulan bölümleri içeriden görür, ancak ondan sonra ISO'ları çıkarır ve ayar ISO'sunu siler.
 
+## Yeni container: `proxmox_ct_spec`
+
+Boşlukla ayrılmış, hepsi gerekli çiftler: `no ad kullanici cekirdek bellek disk depo sablon ag` (`bellek` **MB**, `disk` GB, `sablon` `templates[].name`). SSH anahtarı `proxmox_vm_key` ile verilir.
+
+Sıra: istek denetlenir → parola terminalde iki kez sorulur → şablon yoksa `pveam download` ile iner (özetini Proxmox doğrular) → yetkisiz (unprivileged), `nesting=1`, DHCP'li container `keylab-ct` etiketiyle açılır ve başlatılır → içinde sudo yetkili kullanıcı, parola ve SSH anahtarı kurulur; SSH'ta parola ve root girişi kapatılır. Şablonda sudo yoksa (Debian) apt ile kurulur, bunun için container'ın internete çıkması gerekir. Adımlardan biri düşerse container `broken` görünür; silinip yeniden açılır.
+
+Parola özeti `pct exec`'in stdin'inden gider, sunucunun komut satırlarında görünmez.
+
 ## Snapshot: `proxmox_snapshot`
 
 `proxmox_snapshot` snapshot'ın adıdır: harfle başlar, 2-40 karakter, harf, rakam, `-` ve `_`; `current`, `pending` ve `vzdump` Proxmox'undur. Üç eylem de VM'de ve CT'de, KeyLab'ın açmadığı konuklarda da çalışır.
@@ -74,11 +83,12 @@ Yedek ve geri yükleme SSH bağlantısı açıkken sürer (en çok 12 saat); ba�
 
 ## Silme: `delete`
 
-Yalnız `keylab-vm` etiketli, **kapalı** VM silinir (`qm destroy --purge`): diskleri ve snapshot'ları gider, alınmış yedeklere dokunulmaz. Proxmox'ta korumalı işaretlenen VM silinmez. Container silinmez.
+Yalnız `keylab-vm` etiketli VM ve `keylab-ct` etiketli container, **kapalıyken** silinir (`qm|pct destroy --purge`): diskleri ve snapshot'ları gider, alınmış yedeklere dokunulmaz. Proxmox'ta korumalı işaretlenen silinmez.
 
 ## Bilinen sınırlar
 
 - Yeni VM yalnız Ubuntu Server amd64, UEFI, tek disk, DHCP; kümede açılmaz.
 - Ayar ISO'su `vm_finish` koşana kadar depoda durur ve parola özetini içerir (yalnız root okur).
-- `keylab-vm` etiketli bir VM Proxmox'ta kopyalanırsa kopya da KeyLab'ın sayılır.
-- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, boyut, snapshot, yedek ve tek bölümlü kurulum henüz yalnız sahte komutlarla.
+- Yeni container yalnız DHCP'li ve yetkisizdir; Docker için VM önerilir.
+- `keylab-vm` ya da `keylab-ct` etiketli bir konuk Proxmox'ta kopyalanırsa kopya da KeyLab'ın sayılır.
+- Gerçek Proxmox VE 9.3'te ayrı bölümlü kurulum denendi; başlatma ve kapatma da çalıştı. Silme, boyut, snapshot, yedek, container açma ve tek bölümlü kurulum henüz yalnız sahte komutlarla.
