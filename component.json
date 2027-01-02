@@ -637,6 +637,87 @@
         "prefix": "SSHPOCKET_RESULT proxmox.disk_delete"
       }
     },
+    "net_add": {
+      "cmd": "ansible-playbook playbooks/ag-ekle.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "VM'e ya da container'a ağ kartı ekler. VM'in içinde kartı ayrıca ayarlamanız gerekebilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.net_add"
+      }
+    },
+    "net_set": {
+      "cmd": "ansible-playbook playbooks/ag-ayarla.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Ağ kartının köprüsünü, VLAN'ını ya da bağlantısını değiştirir; makinenin ağ bağlantısı kesilebilir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.net_set"
+      }
+    },
+    "net_delete": {
+      "cmd": "ansible-playbook playbooks/ag-sil.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Seçilen ağ kartını siler; makineye o ağdan ulaşılamaz."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.net_delete"
+      }
+    },
     "storage_add": {
       "cmd": "ansible-playbook playbooks/depo-ekle.yml",
       "effects": [
@@ -955,7 +1036,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` ya da `tur=klasor ad=disk1 yol=/mnt/disk1 icerik=backup`; storage_add_smb okur: `tur=smb ad=nas sunucu=192.168.1.5 paylasim=yedek kullanici=ayse icerik=backup`; storage_set okur: `ad=nas icerik=backup,iso acik=1`; storage_remove okur: `ad=nas`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
+      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. net_add okur: `ag=vmbr1 vlan=20 ip=dhcp` (ip yalnız container'da); net_set okur: `kart=net0 mac=BC:24:11:00:00:01 ag=vmbr1 vlan=yok bagli=1`; net_delete okur: `kart=net1 mac=…`. storage_add okur: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` ya da `tur=klasor ad=disk1 yol=/mnt/disk1 icerik=backup`; storage_add_smb okur: `tur=smb ad=nas sunucu=192.168.1.5 paylasim=yedek kullanici=ayse icerik=backup`; storage_set okur: `ad=nas icerik=backup,iso acik=1`; storage_remove okur: `ad=nas`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
     },
     {
       "name": "proxmox_schedule",

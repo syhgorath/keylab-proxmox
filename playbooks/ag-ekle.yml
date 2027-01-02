@@ -1,0 +1,17 @@
+# Konuğa ağ kartı ekler; sonra yeniden okur.
+- name: Add the network card
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Add the network card
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: kartekle
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.net_add"

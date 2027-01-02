@@ -294,6 +294,11 @@ def donanim():
     return int(m.group(1)) // 1024 ** 2 if m else 0, len(re.findall(r"^processor\s*:", oku_dosya("/proc/cpuinfo"), re.M))
 
 
+def kopruler():
+    k = {str(n.get("iface", "")): {"cidr": temiz(n.get("cidr") or ""), "gateway": temiz(n.get("gateway") or "")} for n in api("/nodes/%s/network" % dugum(), "--type", "any_bridge")}
+    return {ad: k[ad] for ad in sorted(k) if KOPRU.fullmatch(ad)}
+
+
 def ortam():
     """Yeni VM için gereken her şey: depolar, ISO'lar, köprüler, sınırlar."""
     d, o = dugum(), {"depo": {}, "ct": {}, "yedek": {}, "sablon": {}, "iso": [], "cd": [], "ag": []}
@@ -308,8 +313,7 @@ def ortam():
                     o["cd"].append(v)
                 if ISO.fullmatch(v) and UBUNTU.fullmatch(v.split("/", 1)[1]):
                     o["iso"].append(v)
-    kopruler = {str(n.get("iface", "")): {"cidr": temiz(n.get("cidr") or ""), "gateway": temiz(n.get("gateway") or "")} for n in api("/nodes/%s/network" % d, "--type", "any_bridge")}
-    o["kopru"] = {ad: kopruler[ad] for ad in sorted(kopruler) if KOPRU.fullmatch(ad)}
+    o["kopru"] = kopruler()
     o["ag"] = list(o["kopru"])
     o["bellek"], o["cekirdek"] = donanim()
     o["kvm"] = os.path.exists(KOK + "/dev/kvm")
@@ -422,17 +426,17 @@ def sablonlar(depo):
 
 
 def adres_denetle(ip, gw, no="", kendi=()):
-    """Sabit IPv4 (önekli) ve ağ geçidi: aynı ağda, kullanılabilir ve boşta olmalı. `no` konuğunun `kendi` adresleri dolu sayılmaz."""
+    """Sabit IPv4 (önekli) ve ağ geçidi (ek kartta boş): aynı ağda, kullanılabilir ve boşta olmalı. `no` konuğunun `kendi` adresleri dolu sayılmaz."""
     try:
         if not re.fullmatch(r"[0-9.]{7,15}/[0-9]{1,2}", ip):
             raise ValueError
-        a, g = ipaddress.IPv4Interface(ip), ipaddress.IPv4Address(gw)
+        a, g = ipaddress.IPv4Interface(ip), ipaddress.IPv4Address(gw) if gw else None
     except ValueError:
         raise Hata("Sabit IP 192.168.1.50/24, ağ geçidi 192.168.1.1 biçiminde olmalı.")
     ag = a.network
     if not 8 <= ag.prefixlen <= 30 or a.ip in (ag.network_address, ag.broadcast_address) or a.ip.is_loopback or a.ip.is_multicast or a.ip.is_link_local:
         raise Hata("%s bir cihaza verilebilecek bir adres değil." % ip)
-    if g not in ag or g in (a.ip, ag.network_address, ag.broadcast_address):
+    if g and (g not in ag or g in (a.ip, ag.network_address, ag.broadcast_address)):
         raise Hata("Ağ geçidi %s, %s ağında kullanılabilir başka bir adres olmalı." % (gw, ag))
     desen = re.compile(r"\bip=%s(?:/|,|$)" % re.escape(str(a.ip)), re.M)               # kapalı konuklar ping'e yanıt vermez
     for yol in sorted(glob.glob(KOK + "/etc/pve/lxc/*.conf") + glob.glob(KOK + "/etc/pve/qemu-server/*.conf")):
@@ -847,6 +851,14 @@ def net_ayir(deger):
     return dict(x.partition("=")[::2] for x in str(deger).split(",") if "=" in x)
 
 
+def ag_kartlari(c):
+    r = []
+    for k in sorted((k for k in c if re.fullmatch(r"net[0-9]{1,2}", k)), key=lambda k: int(k[3:])):
+        a, mac = net_ayir(c[k]), re.search(r"=((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})(?:,|$)", str(c[k]))
+        r.append({"name": k, "mac": mac.group(1).upper() if mac else "", "bridge": temiz(a.get("bridge", "")), "vlan": tam(a.get("tag")), "up": a.get("link_down") != "1", "address": temiz(a.get("ip", ""))})
+    return r
+
+
 def ek_diskler(tur, c):
     """Açılış diski dışındakiler: [{name, size (GB), path}]"""
     r = []
@@ -1019,6 +1031,81 @@ def disk_sil(i):
     if rc or kalan:
         raise Hata("%s: disk silinemedi%s: %s" % (kim, " (%s olarak duruyor)" % kalan if kalan else "", sebep(err)))
     print("%s: %s silindi (%s GB)." % (kim, ad, d["size"]))
+
+
+def ag_alani(v, simdi=""):
+    """İstekteki köprü ve VLAN → (köprü, VLAN ya da boş)"""
+    ag, vlan = v.get("ag", simdi), v.get("vlan", "yok")
+    if ag != simdi and ag not in kopruler():
+        raise Hata("Ağ köprüsü bulunamadı: %s. Listeyi yeniden okuyun." % temiz(ag)[:40])
+    if vlan != "yok" and not (re.fullmatch(r"[1-9][0-9]{0,3}", vlan) and int(vlan) <= 4094):
+        raise Hata("VLAN 1-4094 arasında olmalı.")
+    return ag, "" if vlan == "yok" else vlan
+
+
+def kart_bul(v, c, kim):
+    """MAC, liste okunduktan sonra yerine başka kart gelmediğini gösterir."""
+    k = next((k for k in ag_kartlari(c) if k["name"] == v.get("kart")), None)
+    if not k or not k["mac"] or k["mac"] != v.get("mac"):
+        raise Hata("%s: bu ağ kartı bulunamadı ya da değişmiş. Listeyi yeniden okuyun." % kim)
+    return k
+
+
+def kart_yaz(tur, no, m, kim, metin, *a):
+    rc, _, err = kos(KOMUT[tur][1], "set", no, *a, sure=120)
+    if rc:
+        raise Hata("%s: %s" % (kim, sebep(err)))
+    print("%s: %s.%s" % (kim, metin, " Yeniden başlatınca geçerli olur." if m.get("status") == "running" and bekleyen(tur, no) else ""))
+
+
+def kart_ekle(i):
+    """`ag=vmbr1 vlan=20`; container'da isteğe bağlı `ip=dhcp` ya da `ip=10.0.0.5/24` (ek kartta ağ geçidi yazılmaz)."""
+    tur, no, m = konuk(i)
+    v, c, kim = secenek(i, "ag", "vlan", "ip"), api_ayar(tur, no), "%s (%s)" % (m.get("name"), no)
+    hazir_mi(tur, no, m, c)
+    ag, vlan = ag_alani(v)
+    if not ag:
+        raise Hata("Ağ köprüsünü seçin.")
+    if "ip" in v and tur == "vm":
+        raise Hata("VM'in adresi içinden ayarlanır.")
+    if v.get("ip", "dhcp") != "dhcp":
+        adres_denetle(v["ip"], "", no)
+    yer = next((n for n in range(32) if "net%d" % n not in c), None)
+    if yer is None:
+        raise Hata("%s: boş ağ kartı yeri yok." % kim)
+    adlar = {net_ayir(d).get("name") for k, d in c.items() if k.startswith("net")}
+    bas = "virtio" if tur == "vm" else "name=" + next("eth%d" % n for n in range(33) if "eth%d" % n not in adlar)
+    kart_yaz(tur, no, m, kim, "net%d eklendi (%s%s)" % (yer, ag, ", VLAN " + vlan if vlan else ""), "--net%d" % yer, ",".join([bas, "bridge=" + ag] + (["tag=" + vlan] if vlan else []) + (["ip=" + v["ip"]] if "ip" in v else [])))
+    if tur == "vm":
+        print("Kart VM'in içinde ayrıca ayarlanmalı; adresini kendiliğinden almayabilir.")
+    elif v.get("ip") == "dhcp" and m.get("status") == "running":
+        print("Adres gelmezse container'ı yeniden başlatın.")
+
+
+def kart_ayarla(i):
+    """`kart=net0 mac=… ag=vmbr1 vlan=20|yok bagli=1|0`: yazılmayan değişmez; kartın öbür ayarları (MAC, adres, güvenlik duvarı, hız sınırı) korunur."""
+    tur, no, m = konuk(i)
+    v, c, kim = secenek(i, "kart", "mac", "ag", "vlan", "bagli"), api_ayar(tur, no), "%s (%s)" % (m.get("name"), no)
+    hazir_mi(tur, no, m, c)
+    k = kart_bul(v, c, kim)
+    ag, vlan = ag_alani({"vlan": str(k["vlan"] or "yok"), **v}, k["bridge"])
+    if v.get("bagli", "1") not in ("0", "1"):
+        raise Hata("İstek anlaşılamadı.")
+    bagli = v["bagli"] == "1" if "bagli" in v else k["up"]
+    if (ag, vlan, bagli) == (k["bridge"], str(k["vlan"] or ""), k["up"]):
+        raise Hata("Değişecek bir şey yok.")
+    kalan = [x for x in str(c[k["name"]]).split(",") if not x.startswith(("bridge=", "tag=", "link_down="))]
+    kart_yaz(tur, no, m, kim, "%s %s%s%s" % (k["name"], ag, ", VLAN " + vlan if vlan else "", "" if bagli else ", bağlantısı kesik"), "--" + k["name"],
+             ",".join(kalan + (["bridge=" + ag] if ag else []) + (["tag=" + vlan] if vlan else []) + ([] if bagli else ["link_down=1"])))
+
+
+def kart_sil(i):
+    """`kart=net1 mac=…`"""
+    tur, no, m = konuk(i)
+    v, c, kim = secenek(i, "kart", "mac"), api_ayar(tur, no), "%s (%s)" % (m.get("name"), no)
+    hazir_mi(tur, no, m, c)
+    k = kart_bul(v, c, kim)
+    kart_yaz(tur, no, m, kim, "%s silindi" % k["name"], "--delete", k["name"])
 
 
 ICERIK = ["backup", "iso", "vztmpl", "images", "rootdir"]
@@ -1823,7 +1910,7 @@ def oku():
              "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no), "unused": 0}
         d = ayar_oku(tur, no)
         ag = net_ayir(d.get("net0", "")) if tur == "ct" else {}
-        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d)})
+        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d), "nets": ag_kartlari(d)})
         if g["mine"]:
             c = ayar(tur, no)
             cevap = acik and (tur == "ct" or yanit(no))
@@ -1852,7 +1939,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:
