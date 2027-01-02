@@ -1,0 +1,17 @@
+# Konuğun diskini başka depoya taşır; sonra yeniden okur.
+- name: Move the disk
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Move the disk
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: disktasi
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.disk_move"

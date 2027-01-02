@@ -1,0 +1,17 @@
+# Konuğun ek diskini büyütür; sonra yeniden okur.
+- name: Grow the extra disk
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Grow the extra disk
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: diskbuyut
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.disk_grow"

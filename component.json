@@ -637,6 +637,63 @@
         "prefix": "SSHPOCKET_RESULT proxmox.disk_delete"
       }
     },
+    "disk_grow": {
+      "cmd": "ansible-playbook playbooks/disk-buyut.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Seçilen ek diski büyütür; geri küçültülemez.",
+        "KeyLab'ın bağladığı diskte dosya sistemi de büyür. Başka VM'de onu içeriden büyütmek size kalır."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.disk_grow"
+      }
+    },
+    "disk_move": {
+      "cmd": "ansible-playbook playbooks/disk-tasi.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_guest",
+        "proxmox_setting",
+        "proxmox_store"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Seçilen diski başka depoya taşır, taşınınca eski kopya silinir.",
+        "VM açık kalabilir; container kapalı olmalı. Büyük diskte uzun sürer."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.disk_move"
+      }
+    },
     "net_add": {
       "cmd": "ansible-playbook playbooks/ag-ekle.yml",
       "effects": [
@@ -1144,7 +1201,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. net_add okur: `ag=vmbr1 vlan=20 ip=dhcp` (ip yalnız container'da); net_set okur: `kart=net0 mac=BC:24:11:00:00:01 ag=vmbr1 vlan=yok bagli=1`; net_delete okur: `kart=net1 mac=…`. storage_add okur: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` ya da `tur=klasor ad=disk1 yol=/mnt/disk1 icerik=backup`; storage_add_smb okur: `tur=smb ad=nas sunucu=192.168.1.5 paylasim=yedek kullanici=ayse icerik=backup`; storage_set okur: `ad=nas icerik=backup,iso acik=1`; storage_remove okur: `ad=nas`. storage_destroy okur: `ad=disk1 yedek=3` (yedek: silinecek yedek sayısı). host_disk_init okur: `disk=/dev/sdb kimlik=… tur=ext4 ad=disk1`, ZFS aynasında ayrıca `disk2=/dev/sdc kimlik2=…`; pool_disk_replace: `havuz=ayna eski=<numara> disk=/dev/sdd kimlik=…`; host_disk_wipe okur: `disk=/dev/sdb kimlik=…`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
+      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. disk_grow okur: `disk=scsi1 gb=5 yeni=10`. disk_move okur: `disk=scsi1 gb=5`. net_add okur: `ag=vmbr1 vlan=20 ip=dhcp` (ip yalnız container'da); net_set okur: `kart=net0 mac=BC:24:11:00:00:01 ag=vmbr1 vlan=yok bagli=1`; net_delete okur: `kart=net1 mac=…`. storage_add okur: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` ya da `tur=klasor ad=disk1 yol=/mnt/disk1 icerik=backup`; storage_add_smb okur: `tur=smb ad=nas sunucu=192.168.1.5 paylasim=yedek kullanici=ayse icerik=backup`; storage_set okur: `ad=nas icerik=backup,iso acik=1`; storage_remove okur: `ad=nas`. storage_destroy okur: `ad=disk1 yedek=3` (yedek: silinecek yedek sayısı). host_disk_init okur: `disk=/dev/sdb kimlik=… tur=ext4 ad=disk1`, ZFS aynasında ayrıca `disk2=/dev/sdc kimlik2=…`; pool_disk_replace: `havuz=ayna eski=<numara> disk=/dev/sdd kimlik=…`; host_disk_wipe okur: `disk=/dev/sdb kimlik=…`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
     },
     {
       "name": "proxmox_schedule",
