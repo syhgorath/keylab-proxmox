@@ -1318,15 +1318,19 @@ def zfs_havuzlari(diskler_):
     """Havuzların sağlığı ve sorunlu diskleri. Metin okunur: JSON çıktısı yalnız ZFS 2.3 ve sonrasında var. Okunamazsa None."""
     try:
         rc, out, _ = kos("zpool", "status", "-PLp")
+        rc2, out2, _ = kos("zpool", "status", "-gPLp")                                # aynı satırlar, yol yerine numara: yerinde olmayan diski de gösterir
     except Hata:
         return None
     if rc:
         return None
-    r = []
-    for s in out.splitlines():
+    r, bolum, satirlar, nolar = [], "", out.splitlines(), out2.splitlines()
+    nolar = nolar if not rc2 and len(nolar) == len(satirlar) else satirlar
+    kok = {p[0].split("/")[0] for p in map(str.split, oku_dosya("/proc/mounts").splitlines()) if p[1:3] == ["/", "zfs"]}
+    for s, n in zip(satirlar, nolar):
         m = re.match(r" *(pool|state|scan|errors): *(.*)", s)
         if m and m[1] == "pool":
-            r.append({"name": temiz(m[2]), "state": "", "resilver": -1, "lost": False, "bad": []})
+            r.append({"name": temiz(m[2]), "state": "", "resilver": -1, "lost": False, "root": m[2] in kok, "need": 0, "bad": []})
+            bolum = ""
         elif not r:
             continue
         elif m and m[1] == "state":
@@ -1337,14 +1341,20 @@ def zfs_havuzlari(diskler_):
             r[-1]["lost"] = bool(re.match(r"[0-9]+ data error|Permanent errors", m[2]))
         elif r[-1]["resilver"] == 0 and re.search(r"([0-9.]+)% done", s):
             r[-1]["resilver"] = int(float(re.search(r"([0-9.]+)% done", s)[1]))
+        elif re.match(r"\t(?:logs|cache|spares|special|dedup)\s*$", s):
+            bolum = s.strip()
         elif re.match(r"\t +(?:/|[0-9]+ )", s):                                         # yalnız diskler; mirror-0 gibi gruplar değil
             a = s.split()
             durum, hata = (a[1:2] or [""])[0], sum(int(x) for x in a[2:5] if x.isdigit())
-            if durum in ("ONLINE", "AVAIL", "INUSE") and not hata:
-                continue
             yol = a[a.index("was") + 1] if "was" in a[:-1] else a[0]
             orada = a[0].startswith("/") and durum not in ("UNAVAIL", "REMOVED")      # yerinde olmayan diskin eski adı başka diske geçmiş olabilir
-            r[-1]["bad"].append({"path": temiz(yol), "state": temiz(durum), "errors": hata, "disk": next((d["path"] for d in diskler_ or [] if diskteki(d["path"], aygit(yol))), "") if orada else ""})
+            d = next((d for d in diskler_ or [] if diskteki(d["path"], aygit(yol))), None) if orada else None
+            if d and not bolum:
+                r[-1]["need"] = min(r[-1]["need"] or d["bytes"], d["bytes"])
+            if durum in ("ONLINE", "AVAIL", "INUSE") and not hata:
+                continue
+            no = n.split()[0] if bolum not in ("cache", "spares") else ""
+            r[-1]["bad"].append({"path": temiz(yol), "state": temiz(durum), "errors": hata, "disk": d["path"] if d else "", "guid": no if re.fullmatch(r"[0-9]{1,20}", no) else ""})
     return r
 
 
@@ -1517,6 +1527,39 @@ def disk_hazirla(i):
     if not dolu:
         raise Hata("%s: %s" % (", ".join(yollar), neden))
     raise Yarim("%s hazırlanamadı: %s. Disk artık boş değil (%s); listeden sıfırlayıp yeniden deneyin." % (", ".join(yollar), neden.rstrip("."), ", ".join(dolu)))
+
+
+def disk_degistir(i):
+    """`havuz=ayna eski=<numara> disk=/dev/sdd kimlik=…`: havuzun sorunlu diskinin yerine boş diski koyar. `zpool replace -f` kullanılmaz: dolu diski ZFS de reddeder."""
+    v = secenek(i, "havuz", "eski", "disk", "kimlik")
+    d = disk_bul(v)
+    havuzlar = zfs_havuzlari(sunucu_diskleri(False))
+    if havuzlar is None:
+        raise Hata("ZFS havuzlarının durumu okunamadı.")
+    h = next((h for h in havuzlar if h["name"] == v.get("havuz")), None)
+    eski = next((b for b in h["bad"] if b["guid"] and b["guid"] == v.get("eski")), None) if h else None
+    if not eski:
+        raise Hata("Bu havuzda böyle sorunlu bir disk artık yok. \"Sunucudan oku\" deyip yeniden bakın.")
+    if h["root"]:
+        raise Hata("%s sunucunun açılış havuzu. Yeni diske açılış bölümü de kurmak gerekir; Proxmox belgesindeki \"Changing a failed bootable device\" adımlarını izleyin." % h["name"])
+    if h["resilver"] >= 0:
+        raise Hata("%s havuzunun diskleri eşitleniyor. Bitmesini bekleyin." % h["name"])
+    if h["state"] not in ("ONLINE", "DEGRADED"):
+        raise Hata("%s havuzuna ulaşılamıyor (%s); disk bu durumda değiştirilemez." % (h["name"], h["state"]))
+    if d["used"] or d["busy"] or d["where"]:
+        raise Hata("%s boş değil (%s). Önce sıfırlayın." % (d["path"], d["used"] or ", ".join(d["where"]) or "kullanılıyor"))
+    if d["bytes"] < h["need"] - ZFS_PAY:
+        raise Hata("%s küçük: yeni disk havuzdaki disklerden küçük olamaz." % d["path"])
+    kalici = [y[len(KOK):] for y in sorted(glob.glob(KOK + "/dev/disk/by-id/*")) if aygit(y[len(KOK):]) == d["path"]]      # sdb gibi adlar yeniden başlatınca değişebilir
+    rc, out, err = kos("zpool", "replace", h["name"], eski["guid"], (kalici or [d["path"]])[0], sure=600)
+    if any(p == h["name"] and diskteki(d["path"], a) for a, p in zfs_aygitlari()):
+        print("%s, %s havuzuna eklendi; eşitleme başladı. Bitene kadar havuzun disklerini çıkarmayın." % (d["path"], h["name"]))
+        return
+    neden = sebep(err if err.strip() else out).rstrip(".")
+    son = next((x for x in sunucu_diskleri(False) if x["path"] == d["path"]), None)
+    if son and not son["used"] and not son["busy"]:
+        raise Hata("Disk değiştirilemedi, havuz olduğu gibi duruyor: %s" % neden)
+    raise Yarim("Disk değiştirilemedi, havuz olduğu gibi duruyor: %s. %s artık boş değil; yeniden denemeden önce sıfırlayın." % (neden, d["path"]))
 
 
 def disk_sifirla(i):
@@ -2219,7 +2262,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "depoyoket": lambda: depo_yok_et(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "depoyoket": lambda: depo_yok_et(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "diskdegistir": lambda: disk_degistir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:
