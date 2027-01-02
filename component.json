@@ -650,7 +650,7 @@
       "risk_vars": [],
       "confirm_in_app": true,
       "warnings": [
-        "Ağdaki bir NFS paylaşımını Proxmox'a depo olarak ekler; paylaşımdaki dosyalara dokunmaz.",
+        "NFS paylaşımını, parolasız SMB paylaşımını ya da sunucudaki bir klasörü Proxmox'a depo olarak ekler; var olan dosyalara dokunmaz.",
         "Bağlanamazsa depo eklenmez."
       ],
       "outputs": {
@@ -662,6 +662,85 @@
           "tamamlanacak"
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.storage_add"
+      }
+    },
+    "storage_add_smb": {
+      "cmd": "ansible-playbook playbooks/depo-ekle-smb.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Kullanıcı adı isteyen bir SMB paylaşımını Proxmox'a depo olarak ekler; var olan dosyalara dokunmaz. Bağlanamazsa depo eklenmez.",
+        "SMB parolası terminalde sorulur; Proxmox onu sunucuda yalnız root'un okuyabildiği bir dosyada saklar."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.storage_add_smb"
+      }
+    },
+    "storage_set": {
+      "cmd": "ansible-playbook playbooks/depo-ayarla.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Deponun neyi tuttuğunu değiştirir, depoyu açar ya da kapatır. Dosyalara dokunmaz."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.storage_set"
+      }
+    },
+    "storage_remove": {
+      "cmd": "ansible-playbook playbooks/depo-kaldir.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "requires_vars": [
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Depoyu Proxmox'tan kaldırır; içindeki dosyalar durur. Bir makine ya da zamanlanmış yedek kullanıyorsa kaldırılmaz."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.storage_remove"
       }
     },
     "backup_schedule_set": {
@@ -876,7 +955,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
+      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` ya da `tur=klasor ad=disk1 yol=/mnt/disk1 icerik=backup`; storage_add_smb okur: `tur=smb ad=nas sunucu=192.168.1.5 paylasim=yedek kullanici=ayse icerik=backup`; storage_set okur: `ad=nas icerik=backup,iso acik=1`; storage_remove okur: `ad=nas`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
     },
     {
       "name": "proxmox_schedule",

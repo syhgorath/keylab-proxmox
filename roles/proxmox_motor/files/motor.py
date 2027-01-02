@@ -100,10 +100,51 @@ def anahtar_izi(satir):
         return ""
 
 
+GENEL = {"vm-vol": "images", "ct-vol": "rootdir"}                                    # yeni Proxmox'un içerik adları → genel adları
+
+
+def depo_ayarlari():
+    """{ad: ayar}; parola burada yoktur."""
+    return {str(c.get("storage")): c for c in api("/storage")}
+
+
+def depo_turleri(c):
+    return [t for t in str(c.get("content") or "").split(",") if t and t != "none"]
+
+
+def depo_yeri(c):
+    tur = c.get("type")
+    if tur in ("nfs", "pbs"):
+        return "%s:%s" % (c.get("server", ""), c.get("export" if tur == "nfs" else "datastore", ""))
+    if tur == "cifs":
+        return "//%s/%s" % (c.get("server", ""), c.get("share", ""))
+    if tur == "lvmthin":
+        return "%s/%s" % (c.get("vgname", ""), c.get("thinpool", ""))
+    return str(c.get("path") or c.get("vgname") or c.get("pool") or "")
+
+
+def depo_kullananlar():
+    """{depo: {konuk no}}: diskler, takılı ISO'lar ve snapshot'lar; kümenin öbür sunucuları dahil."""
+    r = {}
+    for klasor in ("qemu-server", "lxc"):
+        for yol in glob.glob(KOK + "/etc/pve/nodes/*/%s/*.conf" % klasor) + glob.glob(KOK + "/etc/pve/%s/*.conf" % klasor):
+            for satir in oku_dosya(yol[len(KOK):]).splitlines():
+                m = re.match(r"(?:(?:ide|sata|scsi|virtio|efidisk|tpmstate|unused|mp)[0-9]+|rootfs|vmstate): (?:[a-z]+=)?([A-Za-z][A-Za-z0-9_.-]*):", satir)
+                if m:
+                    r.setdefault(m.group(1), set()).add(os.path.basename(yol)[:-5])
+    return r
+
+
 def depo_listesi():
     """Genel bakış için bütün depolar; etkin olmayanlar dahil."""
+    kullanan = depo_kullananlar()
+    try:
+        ayarlar = depo_ayarlari()
+    except Hata:                                                                    # ayrıntı okunamadı; liste yine gösterilir
+        ayarlar = {}
     return [{"name": str(s["storage"]), "type": temiz(s.get("type", "")), "active": bool(s.get("active")), "free": int(s.get("avail") or 0) // GB, "total": int(s.get("total") or 0) // GB,
-             "iso": bool(s.get("active")) and "iso" in str(s.get("content", "")).split(",")}
+             "iso": bool(s.get("active")) and "iso" in str(s.get("content", "")).split(","), "off": bool(tam(ayarlar.get(str(s["storage"]), {}).get("disable"))), "where": temiz(depo_yeri(ayarlar.get(str(s["storage"]), {}))),
+             "content": [temiz(GENEL.get(t, t)) for t in depo_turleri(s)], "used": sorted(kullanan.get(str(s["storage"]), ()), key=int)}
             for s in api("/nodes/%s/storage" % dugum()) if DEPO.fullmatch(str(s.get("storage", "")))]
 
 
@@ -243,8 +284,7 @@ def iso_sil(i):
 
 def depolar():
     """Etkin depolar: {ad: (içerik türleri, boş GB, toplam GB)}. Yeni Proxmox depoyu yalnız VM ya da yalnız container diskine ayırabilir; genel adına çevrilir."""
-    genel = {"vm-vol": "images", "ct-vol": "rootdir"}
-    return {str(s["storage"]): ([genel.get(t, t) for t in str(s.get("content", "")).split(",")], int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
+    return {str(s["storage"]): ([GENEL.get(t, t) for t in str(s.get("content", "")).split(",")], int(s.get("avail") or 0) // GB, int(s.get("total") or 0) // GB)
             for s in api("/nodes/%s/storage" % dugum()) if s.get("active") and DEPO.fullmatch(str(s.get("storage", "")))}
 
 
@@ -981,26 +1021,154 @@ def disk_sil(i):
     print("%s: %s silindi (%s GB)." % (kim, ad, d["size"]))
 
 
-def depo_ekle(i):
-    """`ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`: NFS deposu. Bağlanamazsa Proxmox eklemeyi geri alır."""
-    v = secenek(i, "ad", "sunucu", "yol", "icerik")
-    ad, icerik = v.get("ad", ""), v.get("icerik", "").split(",")
+ICERIK = ["backup", "iso", "vztmpl", "images", "rootdir"]
+DEPO_TUR = {"nfs": ("nfs", "sunucu", "yol"), "smb": ("cifs", "sunucu", "paylasim", "kullanici"), "klasor": ("dir", "yol")}
+SISTEM = {"bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "proc", "root", "run", "sbin", "sys", "tmp", "usr", "var"}      # depo klasörü olamaz
+
+
+def icerik_coz(metin):
+    icerik = metin.split(",")
+    if len(set(icerik)) != len(icerik) or not set(icerik) <= set(ICERIK):
+        raise Hata("Deponun neyi tutacağını seçin.")
+    return icerik
+
+
+def bagli_yer(yol):
+    """Yolun üstünde durduğu bağlama noktası; kök diskteyse boş."""
+    noktalar = [s.split()[1] for s in oku_dosya("/proc/mounts").splitlines() if len(s.split()) > 1]
+    return max((n for n in noktalar if n != "/" and (yol + "/").startswith(n + "/")), key=len, default="")
+
+
+def depo_denetle(i, parolali=False):
+    """`tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`; smb'de `paylasim=` ve isteğe bağlı `kullanici=`, klasor'de yalnız `yol=`. → (ad, yazılacak yer, pvesm argümanları)"""
+    v = secenek(i, "tur", "ad", "sunucu", "yol", "paylasim", "kullanici", "icerik")
+    tur, ad = v.get("tur", "nfs"), v.get("ad", "")
+    if tur not in DEPO_TUR:
+        raise Hata("Depo türü nfs, smb ya da klasor olmalı.")
+    fazla = set(v) - {"tur", "ad", "icerik", *DEPO_TUR[tur][1:]}
+    if fazla:
+        raise Hata("İstek anlaşılamadı: %s" % ", ".join(sorted(fazla)))
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,38}[A-Za-z0-9]", ad):
         raise Hata("Depo adı harfle başlamalı; 2-40 karakter, harf, rakam, nokta, - ve _.")
-    if any(str(s.get("storage")) == ad for s in api("/nodes/%s/storage" % dugum())):
+    ayarlar = depo_ayarlari()
+    if ad in ayarlar:
         raise Hata("%s adında bir depo zaten var." % ad)
-    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", v.get("sunucu", "")):
-        raise Hata("NFS sunucusu 192.168.1.5 ya da nas.ev gibi olmalı.")
-    if not re.fullmatch(r"(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,80}){1,10}", v.get("yol", "")):
-        raise Hata("Paylaşılan klasör /volume1/yedek gibi olmalı.")
-    if len(set(icerik)) != len(icerik) or not set(icerik) <= {"backup", "iso", "vztmpl", "images", "rootdir"}:
-        raise Hata("Deponun neyi tutacağını seçin.")
-    rc, _, err = kos("pvesm", "add", "nfs", ad, "--server", v["sunucu"], "--export", v["yol"], "--content", ",".join(icerik), sure=180)
+    if "sunucu" in DEPO_TUR[tur] and not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", v.get("sunucu", "")):
+        raise Hata("%s sunucusu 192.168.1.5 ya da nas.ev gibi olmalı." % tur.upper())
+    if "yol" in DEPO_TUR[tur] and not re.fullmatch(r"(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,80}){1,10}", v.get("yol", "")):
+        raise Hata("Klasör /mnt/disk1 gibi olmalı." if tur == "klasor" else "Paylaşılan klasör /volume1/yedek gibi olmalı.")
+    icerik = ["--content", ",".join(icerik_coz(v.get("icerik", "")))]
+    if tur == "nfs":
+        return ad, "%s:%s" % (v["sunucu"], v["yol"]), ["nfs", ad, "--server", v["sunucu"], "--export", v["yol"], *icerik]
+    if tur == "smb":
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.$-]{0,79}", v.get("paylasim", "")):
+            raise Hata("Paylaşım adı yedek gibi olmalı: harf, rakam, nokta, -, _ ve $. Boşluk ve / kullanılamaz.")
+        kullanici = v.get("kullanici", "")
+        if kullanici and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}", kullanici):
+            raise Hata("SMB kullanıcı adı geçersiz.")
+        if bool(kullanici) != parolali:
+            raise Hata("SMB kullanıcısı varsa parolası terminalde sorulur (storage_add_smb); yoksa storage_add kullanılır.")
+        return ad, "//%s/%s" % (v["sunucu"], v["paylasim"]), ["cifs", ad, "--server", v["sunucu"], "--share", v["paylasim"], *(["--username", kullanici] if kullanici else []), *icerik]
+    yol = v["yol"]
+    if yol.split("/")[1] in SISTEM or (yol + "/").startswith("/mnt/pve/"):
+        raise Hata("%s sistem klasörüdür, depo olamaz. /mnt/disk1 gibi bir klasör yazın." % yol)
+    if not os.path.isdir(KOK + yol):
+        raise Hata("Sunucuda %s klasörü yok. Diski önce bu klasöre bağlayın." % yol)
+    if os.path.realpath(KOK + yol) != os.path.realpath(KOK or "/").rstrip("/") + yol:
+        raise Hata("%s başka bir klasöre bağlantı (symlink). Asıl klasörü yazın." % yol)
+    esi = next((a for a, c in ayarlar.items() if str(c.get("path") or "").rstrip("/") == yol), "")
+    if esi:
+        raise Hata("%s klasörü zaten %s deposu." % (yol, esi))
+    nokta = bagli_yer(yol)                                                            # disk takılı değilken Proxmox kök diske yazmasın
+    return ad, yol, ["dir", ad, "--path", yol, *icerik, *(["--is_mountpoint", nokta] if nokta else [])]
+
+
+def depo_ekle(i, parolali=False):
+    """Bağlanamazsa Proxmox eklemeyi geri alır. SMB parolası pvesm'in stdin'inden geçer; komut satırında görünmez."""
+    ad, yer, arg = depo_denetle(i, parolali)
+    parola = str(i.get("parola") or "")
+    if parolali and not (1 <= len(parola) <= 200 and parola.isprintable()):
+        raise Hata("Parola boş olamaz; en çok 200 karakter.")
+    rc, _, err = kos("pvesm", "add", *arg, *(["--password"] if parolali else []), stdin=parola + "\n" if parolali else "", sure=180)
+    if rc and re.search(r"NT_STATUS_(ACCESS_DENIED|LOGON_FAILURE)", err):
+        raise Hata("%s eklenemedi: SMB sunucusu girişi reddetti. Kullanıcı adını, parolayı ve paylaşım iznini denetleyin." % ad)
     if rc:
         raise Hata("%s eklenemedi: %s" % (ad, sebep(err)))
     if ad not in depolar():
-        raise Hata("%s eklendi ama etkin değil. NFS sunucusunu ve paylaşım iznini denetleyin." % ad)
-    print("NFS deposu eklendi: %s (%s:%s)." % (ad, v["sunucu"], v["yol"]))
+        raise Hata("%s eklendi ama etkin değil. Sunucuyu ve paylaşım iznini denetleyin; gerekirse depoyu kaldırın." % ad)
+    print("Depo eklendi: %s (%s)." % (ad, yer))
+    if arg[0] == "dir" and "--is_mountpoint" not in arg:
+        print("UYARI: %s ayrı bir diskte değil; buraya yazılanlar Proxmox'un kök diskini doldurur." % yer)
+
+
+def depo_bul(v):
+    c = depo_ayarlari().get(v.get("ad", ""))
+    if not c or not DEPO.fullmatch(v["ad"]):
+        raise Hata("Böyle bir depo yok. \"Sunucudan oku\" deyip yeniden deneyin.")
+    return v["ad"], c
+
+
+def depo_serbest(ad, ne):
+    """Depoya bağlı bir şey varsa durur."""
+    kullanan = sorted(depo_kullananlar().get(ad, ()), key=int)
+    if kullanan:
+        raise Hata("%s %s: %s numaralı makinenin diski, ISO'su ya da snapshot'ı bu depoda." % (ad, ne, ", ".join(kullanan[:10])))
+    zaman_serbest(ad, ne)
+
+
+def zaman_serbest(ad, ne):
+    if any(z["store"] == ad for z in zamanlar()):
+        raise Hata("%s %s: zamanlanmış bir yedek bu depoya yazıyor. Önce zamanlamayı silin." % (ad, ne))
+
+
+def depo_ayarla(i):
+    """`ad=nas icerik=backup,iso acik=1`: yazılmayan değişmez. KeyLab'ın tanımadığı içerik türleri korunur."""
+    v = secenek(i, "ad", "icerik", "acik")
+    ad, c = depo_bul(v)
+    if len(v) < 2 or v.get("acik", "1") not in ("0", "1"):
+        raise Hata("Değişecek bir şey yok.")
+    arg = []
+    if "icerik" in v:
+        yeni, eski = icerik_coz(v["icerik"]), depo_turleri(c)
+        kalkan = {GENEL.get(t, t) for t in eski} & set(ICERIK) - set(yeni)
+        if kalkan & {"images", "rootdir", "iso"}:
+            depo_serbest(ad, "değişmedi")
+        if "backup" in kalkan:
+            zaman_serbest(ad, "değişmedi")
+        arg += ["--content", ",".join([t for t in eski if GENEL.get(t, t) in yeni or GENEL.get(t, t) not in ICERIK] + [t for t in yeni if t not in {GENEL.get(x, x) for x in eski}])]
+    if "acik" in v:
+        if v["acik"] == "0":
+            depo_serbest(ad, "kapatılmadı")
+        arg += ["--disable", "1" if v["acik"] == "0" else "0"]
+    rc, _, err = kos("pvesm", "set", ad, *arg, sure=180)
+    if rc:
+        raise Hata("%s değişmedi: %s" % (ad, sebep(err)))
+    print("%s: kaydedildi." % ad)
+    if v.get("acik") == "1" and ad not in depolar():
+        raise Yarim("%s açıldı ama etkin değil; deponun sunucusuna ya da diskine ulaşılamıyor." % ad)
+
+
+def depo_kaldir(i):
+    """`ad=nas`: yalnız Proxmox'taki kayıt silinir, dosyalar durur."""
+    ad, c = depo_bul(secenek(i, "ad"))
+    if ad == "local":
+        raise Hata("local, Proxmox'un kendi deposudur; kaldırılsa da kendiliğinden geri gelir.")
+    depo_serbest(ad, "kaldırılmadı")
+    bosta_mi()
+    rc, _, err = kos("pvesm", "remove", ad)
+    if rc:
+        raise Hata("%s kaldırılamadı: %s" % (ad, sebep(err)))
+    if ad in depo_ayarlari():
+        raise Hata("%s Proxmox'ta duruyor; kaldırılamadı." % ad)
+    print("Depo kaldırıldı: %s. İçindeki dosyalara dokunulmadı." % ad)
+    yol = "/mnt/pve/" + ad
+    if c.get("type") in ("nfs", "cifs") and bagli_yer(yol) == yol:                    # Proxmox bağlantıyı açık bırakır; yanıt vermeyen sunucuda beklememek için -l -c
+        try:
+            rc = kos("umount", "-l", "-c", yol)[0]
+        except Hata:
+            rc = 1
+        if rc:
+            print("UYARI: %s hâlâ bağlı; sunucu yeniden başlayınca ayrılır." % yol)
 
 
 def guncellemeler():
@@ -1684,7 +1852,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

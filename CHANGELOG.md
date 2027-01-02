@@ -16,7 +16,7 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **Ayarlar (`settings`):** sunucuyla birlikte başlama, var olan container'ın adresi (DHCP ya da sabit IP), VM'e ISO takma ve çıkarma.
 - **Ek disk (`disk_add`):** container'a ve KeyLab'ın kurduğu açık VM'e seçilen klasöre bağlı disk, diğer VM'lere boş disk ekler.
 - **Ek disk silme (`disk_delete`):** kapalı konuğun ek diskini siler; açılış diskine ve snapshot'ta geçen diske dokunmaz.
-- **NFS deposu (`storage_add`):** ağdaki bir NFS paylaşımını depo olarak ekler.
+- **Depo yönetimi (`storage_add`, `storage_add_smb`, `storage_set`, `storage_remove`):** NFS ya da SMB paylaşımını veya sunucudaki bir klasörü depo olarak ekler, neyi tutacağını değiştirir, kapatır, kaldırır. Kaldırınca dosyalar durur; kullanılan depo kaldırılmaz. SMB parolası terminalde sorulur.
 - **Kopyalama (`clone`):** kapalı VM ya da container'ın tam kopyasını açar. KeyLab'ın kurduğu konukta makine kimliği, SSH sunucu anahtarı, ağ ayarındaki MAC adresi ve ad yenilenir; sabit IP'li container'ın kopyası DHCP'ye geçer.
 - **Zamanlanmış yedek (`backup_schedule`, `backup_schedule_delete`):** gün, saat, depo, konuklar ve saklanacak yedek sayısı; `backup_schedule_set` silmeden duraklatır ve sürdürür.
 - **İzleme:** okuma son 24 saatin işlemci ve bellek kullanımını ve sorunlu görevlerin son satırlarını da yazar; Proxmox'un bekleyen güncellemelerini de listeler.

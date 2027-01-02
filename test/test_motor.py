@@ -43,8 +43,18 @@ if me == "pvesm" and a[0] == "free" and ":iso/" in a[1]:
 if me == "pvesm" and a[0] == "free": s["yedek"] = [y for y in s["yedek"] if y["volid"] != a[1]]; bit()
 if me == "pvesm" and a[0] == "extractconfig": ol("okunamadi") if s.get("ayarsiz") else bit("boot: order=scsi0\nnet0: virtio=BC:24:11:AA:00:01,bridge=vmbr0\n\n[ilk]\nnet0: virtio=BC:24:11:AA:00:07,bridge=vmbr0")
 if me == "pvesm" and a[0] == "add":
-    if s.get("nfsyok"): ol("create storage failed: mount error")
-    s["depo"].append({"storage": a[2], "active": 0 if s.get("nfspasif") else 1, "content": a[-1]}); bit()
+    if s.get("nfsyok"): ol("create storage failed: " + (s["nfsyok"] if isinstance(s["nfsyok"], str) else "mount error"))
+    if a[-1] == "--password": open(b + "/smbparola", "w").write(sys.stdin.readline()); a.pop()
+    o = {a[i][2:]: a[i + 1] for i in range(3, len(a), 2)}
+    s["ayarlar"].append({"storage": a[2], "type": a[1], **o}); s["depo"].append({"storage": a[2], "type": a[1], "active": 0 if s.get("nfspasif") else 1, "content": o["content"]}); bit()
+if me == "pvesm" and a[0] == "set":
+    o = {a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}
+    for d in s["ayarlar"] + s["depo"]: d.update(o if d["storage"] == a[1] else {})
+    bit()
+if me == "pvesm" and a[0] == "remove":
+    if not s.get("kalir"): s["ayarlar"], s["depo"] = ([d for d in s[k] if d["storage"] != a[1]] for k in ("ayarlar", "depo"))
+    bit()
+if me == "umount": bit(rc=s.get("umountrc", 0))
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
 if me == "pvesh" and a[0] == "set" and "/content/" in a[1]:
     for y in s["yedek"]:
@@ -98,6 +108,7 @@ if me == "pvesh":
     if p == "/cluster/nextid":
         if "--vmid" in a: bit(rc=2 if a[a.index("--vmid") + 1] in {**V, **C} else 0)
         bit(105)
+    if p == "/storage": bit(s["ayarlar"])
     if p.endswith("/storage"): bit(s["depo"])
     if p.endswith("/content") and a[-3] == "backup": bit([y for y in s.get("yedek", []) if y["volid"].startswith(p.split("/")[4] + ":")])
     if p.endswith("/content") and a[-3] == "vztmpl": bit([{"volid": i} for i in s["sablon"] if i.startswith(p.split("/")[4] + ":")])
@@ -185,7 +196,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
     for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
-    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl", "systemctl", "systemd-run", "apt-get", "dpkg"):
+    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl", "systemctl", "systemd-run", "apt-get", "dpkg", "umount"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
@@ -207,6 +218,8 @@ with tempfile.TemporaryDirectory() as tmp:
              "ip": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4"}]}, {"name": "docker0", "ip-addresses": [{"ip-address": "172.17.0.1", "ip-address-type": "ipv4"}]},
                     {"name": "ens18", "ip-addresses": [{"ip-address": "fe80::1", "ip-address-type": "ipv6"}, {"ip-address": "192.0.2.7", "ip-address-type": "ipv4"}]}],
              "icerde": {"lsblk": lsblk(), "sshd": "port 22\npasswordauthentication no\n", "systemctl": "", "cat": "ssh-ed25519 " + "A" * 68 + " root@web1\n"}}
+        s["ayarlar"] = [{"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "iso,vztmpl,backup"}, {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data", "content": "images,rootdir"},
+                        {"storage": "nfs", "type": "nfs", "server": "192.0.2.8", "export": "/eski", "content": "images,iso,snippets", "disable": 1}]
         s["zaman"] = [{"id": "backup-1", "schedule": "sun 01:00", "storage": "local", "all": 1, "enabled": 0, "prune-backups": {"keep-last": "3"}, "next-run": 99}]
         s["yedekadi"], s["yedek"] = "eski", [{"volid": Y101, "ctime": 100, "size": 3 * GIB, "notes": "eski\nx"}, {"volid": Y102, "ctime": 300, "size": 5, "protected": 1}, {"volid": Y777, "ctime": 200}, {"volid": PBS, "ctime": 50, "notes": "pbs"},
                                               {"volid": "local:backup/../x.vma.zst"}, {"volid": "local:backup/vzdump-openvz-9-2020_01_01-00_00_00.tar"}]
@@ -225,7 +238,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|pvesm free|pvesh delete|pvesh set|pvesm add|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|pvesm free|pvesh delete|pvesh set|pvesm (add|set|remove)|umount|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -255,6 +268,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         check("genel durum", {"cpu": 13, "memory": 16384, "memoryUsed": 2048, "disk": 90, "diskUsed": 9, "uptime": 777, "version": "9.1.1"}, o["node"])
         check("bütün depolar, etkin olmayan dahil", [("local", True, 9, 20, True), ("local-lvm", True, 200, 300, False), ("nfs", False, 900, 900, False)], [(d["name"], d["active"], d["free"], d["total"], d["iso"]) for d in o["storages"]])
+        check("depoların yeri, içeriği, kullananları", [(False, "/var/lib/vz", ["iso", "vztmpl", "backup"], []), (False, "pve/data", ["images", "rootdir"], ["101"]), (True, "192.0.2.8:/eski", ["images", "iso"], [])], [(d["off"], d["where"], d["content"], d["used"]) for d in o["storages"]])
         check("görevler yeniden eskiye; sürenin durumu boş", [("qmstart", 90, 0, ""), ("vzdump", 50, 60, "job errors")], [(g["type"], g["start"], g["end"], g["status"]) for g in o["tasks"]])
         setup(durumsuz=True)
         rc, out, err = run("oku")
@@ -791,6 +805,64 @@ with tempfile.TemporaryDirectory() as tmp:
         for k, aranan in (("nfsyok", "mount error"), ("nfspasif", "etkin değil")):
             setup(**{k: True})
             check("NFS " + k, (1, True), (lambda x: (x[0], aranan in x[1]))(dene("depoekle", ayar=N)))
+
+        print("-- SMB ve klasör deposu, düzenleme, kaldırma")
+        M, SMBP = "tur=smb ad=nas sunucu=192.0.2.9 paylasim=yedek$ kullanici=ayse icerik=backup", "Gizli '{{ 2 }}\" ş"
+        setup()
+        rc, out, err = run("depoeklesmb", ayar=M, parola=SMBP)
+        check("SMB: parola yalnız pvesm'in stdin'inde", (0, ["pvesm add cifs nas --server 192.0.2.9 --share 'yedek$' --username ayse --content backup --password"], SMBP + "\n", False, "Depo eklendi: nas (//192.0.2.9/yedek$)."),
+              (rc, degistirdi(), (b / "smbparola").read_text(), SMBP in calls() + out + err, out.strip()) if rc == 0 else (rc, err))
+        setup()
+        check("SMB: kullanıcısız paylaşım parolasız eklenir", (0, ["pvesm add cifs nas --server 192.0.2.9 --share yedek --content backup"]), (lambda rc: (rc, degistirdi()))(run("depoekle", ayar="tur=smb ad=nas sunucu=192.0.2.9 paylasim=yedek icerik=backup")[0]))
+        setup()
+        check("SMB: denetim bir şey değiştirmez", (0, [], True), (lambda x: (x[0], degistirdi(), "Parola sorulacak" in x[1]))(run("depodenetle", ayar=M)))
+        setup(nfsyok="session setup failed: NT_STATUS_LOGON_FAILURE")
+        check("SMB: yanlış parola anlaşılır yazılır", (1, True), (lambda x: (x[0], "girişi reddetti" in x[2]))(run("depoeklesmb", ayar=M)))
+        for ad_, is_, kw, aranan in (("parolasız kullanıcı", "depoekle", {"ayar": M}, "terminalde sorulur"), ("kullanıcısız parola", "depoeklesmb", {"ayar": M.replace(" kullanici=ayse", "")}, "storage_add kullanılır"), ("boş parola", "depoeklesmb", {"ayar": M, "parola": ""}, "Parola boş"),
+                                     ("satır sonlu parola", "depoeklesmb", {"ayar": M, "parola": "a\nb"}, "Parola"), ("paylaşımda /", "depodenetle", {"ayar": M.replace("yedek$", "a/b")}, "Paylaşım adı"), ("seçenek gibi paylaşım", "depodenetle", {"ayar": M.replace("yedek$", "--x")}, "Paylaşım adı"),
+                                     ("seçenek gibi kullanıcı", "depodenetle", {"ayar": M.replace("ayse", "-x")}, "kullanıcı adı"), ("NFS alanı", "depodenetle", {"ayar": M + " yol=/x"}, "anlaşılamadı"), ("tür", "depoekle", {"ayar": N + " tur=ceph"}, "Depo türü")):
+            setup()
+            red("SMB " + ad_, is_, aranan, **kw)
+        for k in ("mnt/disk1/depo", "srv/kok", "var/depo", "proc"):
+            (b / k).mkdir(parents=True, exist_ok=True)
+        (b / "mnt/kisa").symlink_to(b / "srv/kok")
+        (b / "proc/mounts").write_text("/dev/sda1 / ext4 rw 0 0\n/dev/sdb1 /mnt/disk1 ext4 rw 0 0\n/dev/sdc1 /mnt/disk ext4 rw 0 0\n192.0.2.9:/v /mnt/pve/nas nfs4 rw 0 0\n")
+        K = "tur=klasor ad=disk1 yol=/mnt/disk1/depo icerik=backup"
+        setup()
+        check("klasör: ayrı diskteyse bağlama noktası yazılır", (0, ["pvesm add dir disk1 --path /mnt/disk1/depo --content backup --is_mountpoint /mnt/disk1"], False), (lambda x: (x[0], degistirdi(), "UYARI" in x[1]))(run("depoekle", ayar=K)))
+        check("aynı klasör ikinci kez eklenmez", (1, True), (lambda x: (x[0], "zaten disk1 deposu" in x[2]))(run("depoekle", ayar=K.replace("ad=disk1", "ad=iki"))))
+        setup()
+        check("klasör: kök diskteyse uyarır", (0, ["pvesm add dir disk1 --path /srv/kok --content backup"], True), (lambda x: (x[0], degistirdi(), "UYARI" in x[1]))(run("depoekle", ayar=K.replace("/mnt/disk1/depo", "/srv/kok"))))
+        for yol, aranan in (("/mnt/yok", "klasörü yok"), ("/var/depo", "sistem klasörü"), ("/mnt/pve/nas", "sistem klasörü"), ("/mnt/kisa", "symlink"), ("/mnt/../etc", "gibi olmalı"), ("/", "gibi olmalı")):
+            setup()
+            red("klasör " + yol, "depoekle", aranan, ayar=K.replace("/mnt/disk1/depo", yol))
+        for ayar_, komut in (("ad=nfs icerik=backup,images", "pvesm set nfs --content images,snippets,backup"), ("ad=nfs acik=1", "pvesm set nfs --disable 0"), ("ad=local icerik=iso,vztmpl,backup,images", "pvesm set local --content iso,vztmpl,backup,images")):
+            setup()
+            degis(depo=[{**d, "active": 1} for d in state()["depo"]])
+            check("düzenleme: " + ayar_, (0, [komut]), (lambda x: (x[0], degistirdi()) if x[0] == 0 else x)(run("depoayarla", ayar=ayar_)))
+        setup(ayarlar=[{"storage": "local", "content": "vm-vol,snippets"}])
+        check("yeni Proxmox'un içerik adı korunur", (0, ["pvesm set local --content vm-vol,snippets,iso"]), (lambda rc: (rc, degistirdi()))(run("depoayarla", ayar="ad=local icerik=images,iso")[0]))
+        setup()
+        check("açılan depoya ulaşılamazsa yarım kalır", (3, True), (lambda x: (x[0], "ulaşılamıyor" in x[2]))(run("depoayarla", ayar="ad=nfs acik=1")))
+        for ad_, is_, ayar_, aranan in (("kullanılan içerik çıkarılmaz", "depoayarla", "ad=local-lvm icerik=rootdir", "numaralı makinenin"), ("kullanılan depo kapatılmaz", "depoayarla", "ad=local-lvm acik=0", "numaralı makinenin"), ("yedeğin deposu kapatılmaz", "depoayarla", "ad=local acik=0", "zamanlanmış"),
+                                        ("yedek içeriği çıkarılmaz", "depoayarla", "ad=local icerik=iso,vztmpl", "zamanlanmış"), ("boş düzenleme", "depoayarla", "ad=local", "Değişecek"), ("bozuk açık", "depoayarla", "ad=local acik=2", "Değişecek"), ("olmayan depo", "depoayarla", "ad=yok acik=1", "Böyle bir depo"),
+                                        ("local kaldırılmaz", "depokaldir", "ad=local", "kendi deposudur"), ("kullanılan depo kaldırılmaz", "depokaldir", "ad=local-lvm", "numaralı makinenin"), ("olmayan depo kaldırılmaz", "depokaldir", "ad=--all", "Böyle bir depo")):
+            setup()
+            red(ad_, is_, aranan, ayar=ayar_)
+        setup()
+        check("kaldırma: kayıt silinir, bağlı olmayan ayrılmaz", (0, ["pvesm remove nfs"], True), (lambda x: (x[0], degistirdi(), "dokunulmadı" in x[1]))(run("depokaldir", ayar="ad=nfs")))
+        for kw, uyari in (({}, False), ({"umountrc": 1}, True)):
+            setup(**kw)
+            run("depoekle", ayar=N)
+            (b / "cagri").write_text("")
+            check(f"kaldırma: ağ bağlantısı ayrılır {kw}", (0, ["pvesm remove nas", "umount -l -c /mnt/pve/nas"], uyari), (lambda x: (x[0], degistirdi(), "UYARI" in x[1]))(run("depokaldir", ayar="ad=nas")))
+        setup(kalir=True)
+        check("Proxmox kaldırmazsa hata", (1, True), (lambda x: (x[0], "duruyor" in x[2]))(run("depokaldir", ayar="ad=nfs")))
+        setup(zaman=[{"id": "x", "storage": "nfs", "schedule": "01:00"}])
+        red("zamanlanmış yedeğin deposu kaldırılmaz", "depokaldir", "zamanlanmış", ayar="ad=nfs")
+        setup(guncelleniyor=True)
+        red("iş sürerken kaldırılmaz", "depokaldir", "güncelleme sürüyor", ayar="ad=nfs")
+        (b / "proc/mounts").unlink()
         setup()
         check("güncellemeler", [{"name": "pve-manager", "from": "9.1.1", "to": "9.1.2"}, {"name": "yeni", "from": "", "to": "1"}], json.loads(run("oku")[1])["updates"])
         setup(durumsuz=True)
@@ -956,7 +1028,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 os.chdir(ROOT)
                 os.environ.update({**env, "PATH": f"{b / 'bin'}:{os.environ['PATH']}", "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_LOCAL_TEMP": str(b / "at"), "ANSIBLE_REMOTE_TEMP": str(b / "rt"), "ANSIBLE_NOCOLOR": "1"})
                 os.execvp("ansible-playbook", ["ansible-playbook", "-vvv", "-i", str(b / "env.yml"), "-e", "@" + str(b / "vars.json"), "playbooks/" + ad])
-            ekran, girdi, son = "", list(girdi), time.monotonic() + 120
+            ekran, girdi, kac, son = "", list(girdi), len(girdi), time.monotonic() + 120
             while time.monotonic() < son:
                 if select.select([fd], [], [], 0.5)[0]:
                     try:
@@ -966,7 +1038,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     if not d:
                         break
                     ekran += d.decode("utf-8", "replace")
-                    if girdi and ekran.count("görünmez): ") > (2 - len(girdi)):
+                    if girdi and ekran.count("görünmez): ") > (kac - len(girdi)):
                         os.write(fd, (girdi.pop(0) + "\n").encode())
             return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), ekran
 
@@ -981,6 +1053,9 @@ with tempfile.TemporaryDirectory() as tmp:
         setup()
         rc, ekran = oyna("ct-olustur.yml", [PAROLA, PAROLA], proxmox_ct_spec=CT, proxmox_vm_key=PUB)
         check("container oluşturma: sonuç satırı, parola ekranda yok", (0, True, False), (rc, "SSHPOCKET_RESULT proxmox.ct_create konuk=3" in ekran, PAROLA in ekran or OZET in ekran) if rc == 0 else (rc, ekran[-1500:]))
+        setup()
+        rc, ekran = oyna("depo-ekle-smb.yml", [PAROLA], proxmox_setting="tur=smb ad=nas sunucu=192.0.2.9 paylasim=yedek kullanici=ayse icerik=backup")
+        check("SMB deposu: parola olduğu gibi ulaşır, ekranda yok", (0, True, PAROLA + "\n", False), (rc, "SSHPOCKET_RESULT proxmox.storage_add_smb konuk=2" in ekran, (b / "smbparola").read_text(), "Gizli'" in ekran) if rc == 0 else (rc, ekran[-1500:]))
         setup(iso=[])
         rc, ekran = oyna("vm-olustur.yml", [], proxmox_vm_spec=SPEC, proxmox_vm_key=PUB)
         check("denetim geçmezse parola sorulmaz ve neden görünür", (True, False, True), (rc not in (0, None), "görünmez): " in ekran, "Hiçbir şey yapılmadı: Ubuntu Server ISO'su bulunamadı" in ekran))
@@ -1001,7 +1076,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
-                               ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
+                               ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
                                ("iso-indir.yml", {"proxmox_iso": "26.04", "proxmox_store": "local"}, "proxmox.iso_download konuk=4"),

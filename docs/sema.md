@@ -25,7 +25,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `reopen[]` | sunucu yeniden başlamadan önce açık olup şimdi kapalı duran konuklar (`kind`, `id`, `name`); kayıt 24 saat geçerlidir |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
-| `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi) |
+| `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi), `off` (kapatılmış), `where` (paylaşım ya da klasör), `content[]`, `used[]` (diski, ISO'su ya da snapshot'ı burada olan konuklar) |
 | `tasks[]` | Proxmox'un son 30 görevi, yeniden eskiye: `type`, `id`, `user`, `start`, `end` (Unix sn; sürüyorsa 0), `status` (`OK`, `WARNINGS: n`, hata metni; sürüyorsa boş) |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 
@@ -87,7 +87,10 @@ Boşlukla ayrılmış çiftler; yazılmayan değişmez. Kurulumu bitmemiş KeyLa
 - `disk_add`: boyut `proxmox_size`'da (`disk=20`), depo `proxmox_store`'da. Container'da `yol=/mnt/veri` gerekir; klasör boş ya da yok olmalı. VM'de `yol` isteğe bağlıdır ve yalnız KeyLab'ın kurduğu, açık VM'de verilir: disk ext4 biçimlendirilir, klasöre bağlanır, `/etc/fstab`'a `nofail` ile yazılır (disk sonradan silinse de VM açılır). `yol` yoksa disk boş ve biçimlendirilmemiş gelir.
 - `clone`: `ad=web2`, depo `proxmox_store`'da. Konuk kapalı olmalı. Tam kopyadır. KeyLab'ın kurduğu konuğun kopyası ağ bağlantısı kesik olarak bir kez açılır, içinde `/etc/machine-id`, SSH sunucu anahtarı, ağ ayarında yazılı MAC adresi ve ad yenilenir, kapatılır. Yenilenemezse kopya durur ve uyarı yazılır. KeyLab'ın kurmadığı konuğun içine dokunulmaz.
 - `disk_delete`: `disk=scsi1 gb=500` (`disks[]`'ten). Konuk kapalı olmalı; boyut tutmazsa, disk snapshot'ta geçiyorsa ya da konuğun kendi diski değilse silinmez. Açılış diski silinemez. Geri alınamaz.
-- `storage_add`: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` (`backup`, `iso`, `vztmpl`, `images`, `rootdir`). Yalnız NFS; bağlanamazsa Proxmox eklemeyi geri alır.
+- `storage_add`: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` (`backup`, `iso`, `vztmpl`, `images`, `rootdir`); `tur=smb … paylasim=yedek` (kullanıcısız paylaşım); `tur=klasor ad=disk1 yol=/mnt/disk1 …`. Bağlanamazsa Proxmox eklemeyi geri alır. Klasör sunucuda var olmalı, sistem klasörü olamaz; ayrı bir diskteyse `is_mountpoint` yazılır: disk takılı değilken Proxmox kök diske yazmaz.
+- `storage_add_smb`: `tur=smb … paylasim=yedek kullanici=ayse`. Parola istek denetlendikten sonra terminalde sorulur, `pvesm --password`'a stdin'den verilir; Proxmox onu `/etc/pve/priv/storage/<ad>.pw` dosyasında saklar.
+- `storage_set`: `ad=nas icerik=backup,iso acik=1`; yazılmayan değişmez, tanınmayan içerik türleri (`snippets`, `import`) korunur. Kullanılan içerik çıkarılmaz, kullanılan depo kapatılmaz.
+- `storage_remove`: `ad=nas`. Yalnız kayıt silinir, dosyalar durur; NFS ve SMB'de bağlantı da ayrılır. Bir konuk ya da zamanlanmış yedek kullanıyorsa, süren görev varsa ya da depo `local` ise kaldırılmaz.
 
 ## Sunucu: güncelleme ve yeniden başlatma
 
