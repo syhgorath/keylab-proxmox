@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Proxmox motoru: okuma, güç, boyut, VM ve container açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+import hashlib
 import json
 import os
 import pty
@@ -23,10 +24,11 @@ PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " +
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, shlex, shutil, sys
 b, me, a = os.environ["B"], os.path.basename(sys.argv[0]), sys.argv[1:]
-s = json.load(open(b + "/durum")); V, C = s["vm"], s["ct"]
+ilk = open(b + "/durum").read(); s = json.loads(ilk); V, C = s["vm"], s["ct"]
 open(b + "/cagri", "a").write(me + " " + shlex.join(a) + "\n")
 def bit(x=None, rc=0):
-    json.dump(s, open(b + "/durum", "w"))
+    if json.dumps(s) != ilk:                                                                    # motor okurken paralel çağırır: yalnız değişince ve tek adımda yazılır
+        open(b + "/durum.%d" % os.getpid(), "w").write(json.dumps(s)); os.replace(b + "/durum.%d" % os.getpid(), b + "/durum")
     if x is not None: print(x if isinstance(x, str) else json.dumps(x))
     sys.exit(rc)
 def ol(m): sys.stderr.write("uzun satir\n" + m + "\n"); bit(rc=2)
@@ -56,6 +58,18 @@ if me == "pvesm" and a[0] == "remove":
     bit()
 if me == "umount": bit(rc=s.get("umountrc", 0))
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
+if me == "pvs": bit("".join("  %s %s\n" % tuple(x) for x in s.get("pvs", [["/dev/sda3", "pve"]])))
+if me == "pvesh" and a[0] == "set" and a[1].endswith("/wipedisk"):
+    if s.get("silinmezdisk"): print("TASK ERROR: wipe failed"); bit()
+    next(d for d in s["diskler"] if d["devpath"] == a[3]).pop("used"); bit("UPID:x")
+if me == "pvesh" and a[0] == "create" and "/disks/" in a[1]:
+    ad, d = a[3], next(d for d in s["diskler"] if d["devpath"] == a[5]); h = s.get("hazirlanmaz")
+    k = {"storage": ad, "type": "dir", "content": "images"}
+    if h != "once": d["used"] = "ext4"
+    s["ayarlar"].append({**k, **({"disable": 1} if h else {})}); s["depo"].append({**k, "active": 0 if h else 1, "avail": 1, "total": 1})
+    if h: sys.stderr.write("mke2fs 1.47\n"); print("TASK ERROR: mkfs failed"); bit()
+    bit("UPID:x")
+if me == "pvesh" and a[1].endswith("/disks/list"): ol("yok") if s.get("disksiz") else bit(s["diskler"])
 if me == "pvesh" and a[0] == "set" and "/content/" in a[1]:
     for y in s["yedek"]:
         if a[1].endswith("/content/" + y["volid"]): y["protected"] = int(a[3])
@@ -196,7 +210,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
     for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
-    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl", "systemctl", "systemd-run", "apt-get", "dpkg", "umount"):
+    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl", "systemctl", "systemd-run", "apt-get", "dpkg", "umount", "pvs"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
@@ -220,6 +234,8 @@ with tempfile.TemporaryDirectory() as tmp:
              "icerde": {"lsblk": lsblk(), "sshd": "port 22\npasswordauthentication no\n", "systemctl": "", "cat": "ssh-ed25519 " + "A" * 68 + " root@web1\n"}}
         s["ayarlar"] = [{"storage": "local", "type": "dir", "path": "/var/lib/vz", "content": "iso,vztmpl,backup"}, {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data", "content": "images,rootdir"},
                         {"storage": "nfs", "type": "nfs", "server": "192.0.2.8", "export": "/eski", "content": "images,iso,snippets", "disable": 1}]
+        s["diskler"] = [{"devpath": "/dev/sda", "model": "SISTEM", "serial": "S1", "size": 500 * GIB, "type": "ssd", "health": "PASSED", "used": "LVM"}, {"devpath": "/dev/sdb", "model": "YENI", "serial": "S2", "size": 931 * GIB, "type": "hdd", "health": "UNKNOWN"},
+                        {"devpath": "/dev/sdc", "model": "ESKI", "serial": "S3", "size": 100 * GIB, "type": "usb", "used": "ntfs"}, {"devpath": "/dev/cciss/c0d0", "size": 1}]
         s["zaman"] = [{"id": "backup-1", "schedule": "sun 01:00", "storage": "local", "all": 1, "enabled": 0, "prune-backups": {"keep-last": "3"}, "next-run": 99}]
         s["yedekadi"], s["yedek"] = "eski", [{"volid": Y101, "ctime": 100, "size": 3 * GIB, "notes": "eski\nx"}, {"volid": Y102, "ctime": 300, "size": 5, "protected": 1}, {"volid": Y777, "ctime": 200}, {"volid": PBS, "ctime": 50, "notes": "pbs"},
                                               {"volid": "local:backup/../x.vma.zst"}, {"volid": "local:backup/vzdump-openvz-9-2020_01_01-00_00_00.tar"}]
@@ -896,7 +912,82 @@ with tempfile.TemporaryDirectory() as tmp:
         red("zamanlanmış yedeğin deposu kaldırılmaz", "depokaldir", "zamanlanmış", ayar="ad=nfs")
         setup(guncelleniyor=True)
         red("iş sürerken kaldırılmaz", "depokaldir", "güncelleme sürüyor", ayar="ad=nfs")
+        (b / "mnt/pve/hazir").mkdir(parents=True, exist_ok=True)
+        (b / "proc/mounts").write_text("/dev/sdb1 /mnt/pve/hazir ext4 rw 0 0\n")
+        setup()
+        check("hazırlanmış disk yeniden depo olur", (0, ["pvesm add dir hazir --path /mnt/pve/hazir --content backup --is_mountpoint /mnt/pve/hazir"]), (lambda rc: (rc, degistirdi()))(run("depoekle", ayar="tur=klasor ad=hazir yol=/mnt/pve/hazir icerik=backup")[0]))
+
+        print("-- sunucunun diskleri")
+        for k in ("sdb", "sdc"):                                                      # sda yok: açılamayan disk meşguldür
+            (b / "dev" / k).touch()
+        (b / "dev/disk/by-id").mkdir(parents=True, exist_ok=True)
+        (b / "dev/sdb1").touch()
+        (b / "dev/disk/by-id/ata-yeni").symlink_to(b / "dev/sdb")
+        oku_ = lambda: {d["path"]: d for d in json.loads(run("oku")[1])["hostDisks"]}  # noqa: E731
+        (b / "proc/mounts").write_text("/dev/sdb1 /mnt/b ext4 rw 0 0\n/dev/sdbc1 /mnt/bc ext4 rw 0 0\n")
+        setup()
+        o = oku_()
+        check("diskler okunur, tanınmayan yol atlanır", [("/dev/sda", "SISTEM", "ssd", 500, "PASSED", "LVM", ["pve"], [], True), ("/dev/sdb", "YENI", "hdd", 931, "UNKNOWN", "", ["/mnt/b"], [], False), ("/dev/sdc", "ESKI", "usb", 100, "", "ntfs", [], [], False)],
+              [tuple(d[k] for k in ("path", "model", "kind", "size", "health", "used", "where", "guests", "busy")) for d in o.values()])
         (b / "proc/mounts").unlink()
+        setup(disksiz=True)
+        check("diskler okunamazsa null, okuma sürer", (None, True), (lambda o: (o["hostDisks"], bool(o["guests"])))(json.loads(run("oku")[1])))
+        H, Z = "disk=/dev/sdb kimlik=%s tur=ext4 ad=disk1" % o["/dev/sdb"]["id"], "disk=/dev/sdc kimlik=%s" % o["/dev/sdc"]["id"]
+        for tur, komut in (("ext4", "directory --name disk1 --device /dev/sdb --filesystem ext4"), ("lvmthin", "lvmthin --name disk1 --device /dev/sdb"), ("zfs", "zfs --name disk1 --devices /dev/sdb --raidlevel single")):
+            setup()
+            check("hazırlama: " + tur, (0, ["pvesh create /nodes/pve/disks/" + komut + " --add_storage 1"], True), (lambda x: (x[0], degistirdi(), "disk1 deposu oldu" in x[1]) if x[0] == 0 else x)(run("diskhazirla", ayar=H.replace("ext4", tur))))
+        setup()
+        check("sıfırlama", (0, ["pvesh set /nodes/pve/disks/wipedisk --disk /dev/sdc"], "", True), (lambda x: (x[0], degistirdi(), oku_()["/dev/sdc"]["used"], "Artık boş" in x[1]) if x[0] == 0 else x)(run("disksifirla", ayar=Z)))
+        setup(hazirlanmaz="once")
+        check("hazırlama başlamadan düşerse disk boş kalır, ayrılan ad silinir", (1, True, True), (lambda x: (x[0], "mkfs failed" in x[2], degistirdi()[-1] == "pvesm remove disk1"))(run("diskhazirla", ayar=H)))
+        setup(hazirlanmaz="yarida")
+        check("hazırlama yarıda kalırsa söylenir", (3, True, True), (lambda x: (x[0], "mkfs failed. Disk artık boş değil" in x[2], degistirdi()[-1] == "pvesm remove disk1"))(run("diskhazirla", ayar=H)))
+        setup(silinmezdisk=True)
+        check("Proxmox 0 dönse de silinmeyen disk hatadır", (3, True), (lambda x: (x[0], "wipe failed" in x[2]))(run("disksifirla", ayar=Z)))
+        (b / "mnt/pve/dolu/x").mkdir(parents=True, exist_ok=True)
+        for ad_, is_, ayar_, aranan in (("dolu disk hazırlanmaz", "diskhazirla", Z + " tur=ext4 ad=disk1", "boş değil"), ("boş disk sıfırlanmaz", "disksifirla", H.split(" tur")[0], "zaten boş"), ("kimliksiz", "disksifirla", "disk=/dev/sdc", "değişmiş"), ("başka diskin kimliği", "disksifirla", Z.replace("sdc", "sda"), "değişmiş"),
+                                        ("olmayan disk", "disksifirla", Z.replace("sdc", "sdz"), "değişmiş"), ("bilinmeyen tür", "diskhazirla", H.replace("ext4", "xfs"), "Tür"), ("var olan ad", "diskhazirla", H.replace("disk1", "local"), "zaten var"), ("seçenek gibi ad", "diskhazirla", H.replace("disk1", "--x"), "Depo adı"),
+                                        ("ayrılmış ad", "diskhazirla", H.replace("disk1", "mirror1"), "başka ad"), ("LVM'in iç adı", "diskhazirla", H.replace("disk1", "a_tdata1"), "başka ad"), ("dolu klasör", "diskhazirla", H.replace("disk1", "dolu"), "klasörü boş değil")):
+            setup()
+            red("disk: " + ad_, is_, aranan, ayar=ayar_)
+        sistem = "disk=/dev/sda kimlik=" + o["/dev/sda"]["id"]
+        setup()
+        red("sistem diski sıfırlanmaz", "disksifirla", "kullanılıyor (LVM, pve, local-lvm deposu)", ayar=sistem)
+        setup(pvs=[])
+        red("meşgul disk tek başına da engeldir", "disksifirla", "kullanılıyor (LVM)", ayar=sistem)
+        (b / "dev/sda").touch()
+        setup()
+        red("etkin olmayan LVM grubu depodaysa sıfırlanmaz", "disksifirla", "local-lvm deposu", ayar=sistem)
+        (b / "dev/sda").unlink()
+        (b / "dev/disk/by-uuid").mkdir(parents=True, exist_ok=True)
+        (b / "dev/disk/by-uuid/u-1").symlink_to(b / "dev/sdc")
+        (b / "etc/systemd/system").mkdir(parents=True, exist_ok=True)
+        birim = b / "etc/systemd/system/mnt-pve-yedek.mount"
+        for ad_, baglantiyi_yaz in (("systemd", lambda: birim.write_text("[Mount]\nWhat=/dev/disk/by-uuid/u-1\nWhere=/mnt/pve/yedek\n")), ("fstab", lambda: (b / "etc/fstab").write_text("# x\nUUID=u-1 /mnt/pve ext4 defaults 0 2\nproc /proc proc\n"))):
+            baglantiyi_yaz()
+            setup()
+            degis(ayarlar=[*state()["ayarlar"], {"storage": "yedek", "type": "dir", "path": "/mnt/pve/yedek"}])
+            red("bağlanamamış depo diski sıfırlanmaz: " + ad_, "disksifirla", "yedek deposu", ayar=Z)
+            setup()
+            check("deposu kaldırılmış, bağlı olmayan disk sıfırlanır: " + ad_, 0, run("disksifirla", ayar=Z)[0])
+            birim.unlink(missing_ok=True)
+        (b / "etc/fstab").unlink()
+        setup(bozuk=["pvs"])
+        red("LVM okunamazsa dokunulmaz", "disksifirla", "LVM bilgisi", ayar=Z)
+        setup(guncelleniyor=True)
+        red("güncelleme sürerken dokunulmaz", "disksifirla", "güncelleme sürüyor", ayar=Z)
+        for satir in ("scsi1: /dev/disk/by-id/ata-yeni,size=931G", "scsi1: /dev/sdb1", "[ilk]\nvirtio3: file=/dev/sdb,cache=none"):
+            Q101.write_text("cores: 2\n" + satir + "\n")
+            setup()
+            red("makinenin doğrudan kullandığı disk: " + satir[:30], "diskhazirla", "101 numaralı makine", ayar=H)
+        Q101.write_text("#/dev/sdb\ncores: 2\n")
+        setup()
+        check("açıklamadaki yol engel değildir", 0, run("diskhazirla", ayar=H)[0])
+        (b / "proc/sys/kernel/random").mkdir(parents=True, exist_ok=True)
+        (b / "proc/sys/kernel/random/boot_id").write_text("yeni-acilis\n")
+        setup()
+        red("yeniden başlayan sunucuda liste yeniden okunur", "disksifirla", "değişmiş", ayar=Z)
+        (b / "proc/sys/kernel/random/boot_id").unlink()
         setup()
         check("güncellemeler", [{"name": "pve-manager", "from": "9.1.1", "to": "9.1.2"}, {"name": "yeni", "from": "", "to": "1"}], json.loads(run("oku")[1])["updates"])
         setup(durumsuz=True)
@@ -1108,8 +1199,12 @@ with tempfile.TemporaryDirectory() as tmp:
         rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
         check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))
 
+        for k in ("sdb", "sdc"):
+            (b / "dev" / k).touch()
+        kimlik = lambda d, seri, model, gb, used: hashlib.sha256(f"|/dev/{d}|{seri}||{model}|{gb * GIB}|{used}".encode()).hexdigest()[:16]  # noqa: E731
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
+                               ("disk-hazirla.yml", {"proxmox_setting": "disk=/dev/sdb kimlik=%s tur=zfs ad=disk1" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.host_disk_init konuk=3"), ("disk-sifirla.yml", {"proxmox_setting": "disk=/dev/sdc kimlik=%s" % kimlik("sdc", "S3", "ESKI", 100, "ntfs")}, "proxmox.host_disk_wipe konuk=3"),
                                ("ag-ekle.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "ag=vmbr0"}, "proxmox.net_add konuk=3"), ("ag-ayarla.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01 bagli=0"}, "proxmox.net_set konuk=3"), ("ag-sil.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01"}, "proxmox.net_delete konuk=3"), ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),

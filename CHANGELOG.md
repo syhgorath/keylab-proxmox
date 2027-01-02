@@ -16,6 +16,7 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **Ayarlar (`settings`):** sunucuyla birlikte başlama, var olan container'ın adresi (DHCP ya da sabit IP), VM'e ISO takma ve çıkarma.
 - **Ek disk (`disk_add`):** container'a ve KeyLab'ın kurduğu açık VM'e seçilen klasöre bağlı disk, diğer VM'lere boş disk ekler.
 - **Ek disk silme (`disk_delete`):** kapalı konuğun ek diskini siler; açılış diskine ve snapshot'ta geçen diske dokunmaz.
+- **Sunucunun diskleri (`host_disk_init`, `host_disk_wipe`):** fiziksel diskleri modeli, sağlığı ve kullanımıyla okur; boş diski ext4, LVM-thin ya da ZFS deposu yapar, kullanılmayan diski sıfırlar. Bir makinenin doğrudan kullandığı diske dokunmaz.
 - **Ağ kartları (`net_add`, `net_set`, `net_delete`):** VM'e ve container'a ağ kartı ekler, kartın köprüsünü ve VLAN'ını değiştirir, bağlantısını keser, kartı siler. Kartın öbür ayarları korunur.
 - **Depo yönetimi (`storage_add`, `storage_add_smb`, `storage_set`, `storage_remove`):** NFS ya da SMB paylaşımını veya sunucudaki bir klasörü depo olarak ekler, neyi tutacağını değiştirir, kapatır, kaldırır. Kaldırınca dosyalar durur; kullanılan depo kaldırılmaz. SMB parolası terminalde sorulur.
 - **Kopyalama (`clone`):** kapalı VM ya da container'ın tam kopyasını açar. KeyLab'ın kurduğu konukta makine kimliği, SSH sunucu anahtarı, ağ ayarındaki MAC adresi ve ad yenilenir; sabit IP'li container'ın kopyası DHCP'ye geçer.
