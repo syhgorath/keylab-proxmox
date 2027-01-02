@@ -59,6 +59,7 @@ if me == "pvesm" and a[0] == "remove":
 if me == "umount": bit(rc=s.get("umountrc", 0))
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
 if me == "lvs": bit(s.get("lvs", "  root,\n  data,\n  vm-101-disk-0,data\n"))
+if me == "zpool" and a[0] == "status": ol("yok") if s.get("zdurumsuz") else bit(s.get("zdurum", "no pools available"))
 if me == "zpool": bit(s.get("zpool", ""))
 if me == "zfs": bit(s.get("zfs", ""))
 if me == "pvesh" and a[0] == "delete" and "/disks/" in a[1]:
@@ -1002,6 +1003,24 @@ with tempfile.TemporaryDirectory() as tmp:
             check("deposu kaldırılmış, bağlı olmayan disk sıfırlanır: " + ad_, 0, run("disksifirla", ayar=Z)[0])
             birim.unlink(missing_ok=True)
         (b / "etc/fstab").unlink()
+
+        print("-- ZFS havuz sağlığı")
+
+        def havuz(ad_, durum, satirlar, tarama="none requested", hata="No known data errors"):
+            return "  pool: %s\n state: %s\nstatus: One or more devices\n\tcould not be used: 99%% done\naction: Replace the device.\n  scan: %s\nconfig:\n\n\tNAME  STATE  READ WRITE CKSUM\n\t%s  %s  0  0  0\n%s\n\nerrors: %s\n" % (ad_, durum, tarama, ad_, durum, "\n".join("\t" + x for x in satirlar), hata)
+        havuzlar = lambda: json.loads(run("oku")[1])["pools"]  # noqa: E731
+        IYI = ["  mirror-0  ONLINE  0  0  0", "    /dev/sda3  ONLINE  0  0  0", "    /dev/sdb1  ONLINE  0  0  0", "spares", "  /dev/sdc1  AVAIL"]
+        for ad_, metin, beklenen in (
+                ("havuz yok", "no pools available\n", []),
+                ("sağlam, yedek disk sorun değil", havuz("rpool", "ONLINE", IYI, "scrub in progress since x\n\t1G, 45.1% done, 1 to go"), [("rpool", "ONLINE", -1, False, [])]),
+                ("disk yok: eski adı başka diske bağlanmaz", havuz("ayna", "DEGRADED", ["  mirror-0  DEGRADED  0  0  0", "    /dev/sdb1  ONLINE  0  0  0", "    1234567890  UNAVAIL  0  0  0  was /dev/sdc1"]), [("ayna", "DEGRADED", -1, False, [("/dev/sdc1", "UNAVAIL", 0, "")])]),
+                ("adı duran ama açılamayan disk", havuz("ayna", "DEGRADED", ["    /dev/sdc1  REMOVED  0  0  0"]), [("ayna", "DEGRADED", -1, False, [("/dev/sdc1", "REMOVED", 0, "")])]),
+                ("hata veren diskler, iki havuz", havuz("a", "ONLINE", ["  /dev/disk/by-id/ata-yeni  ONLINE  1  20  300"]) + "\n" + havuz("b", "DEGRADED", ["  /dev/sdc1  FAULTED  0  0  0  too many errors"], hata="3 data errors, use '-v' for a list"), [("a", "ONLINE", -1, False, [("/dev/disk/by-id/ata-yeni", "ONLINE", 321, "/dev/sdb")]), ("b", "DEGRADED", -1, True, [("/dev/sdc1", "FAULTED", 0, "/dev/sdc")])]),
+                ("eşitleme yüzdesi", havuz("ayna", "DEGRADED", ["    replacing-0  DEGRADED  0  0  0", "      /dev/sdc1  ONLINE  0  0  0  (resilvering)"], "resilver in progress since x\n\t1G scanned\n\t1G resilvered, 45.9% done, 00:10:00 to go"), [("ayna", "DEGRADED", 45, False, [])])):
+            setup(zdurum=metin)
+            check("ZFS: " + ad_, beklenen, [(h["name"], h["state"], h["resilver"], h["lost"], [tuple(x[k] for k in ("path", "state", "errors", "disk")) for x in h["bad"]]) for h in havuzlar()])
+        setup(zdurumsuz=True)
+        check("ZFS okunamazsa null, okuma sürer", None, havuzlar())
 
         print("-- depoyu diskiyle silme")
         DEPOLAR = {"ext4": {"type": "dir", "path": "/mnt/pve/yedek-1"}, "lvm": {"type": "lvmthin", "vgname": "yedek-1", "thinpool": "yedek-1"}, "zfs": {"type": "zfspool", "pool": "yedek-1"}}
