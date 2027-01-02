@@ -4,14 +4,16 @@
   become: true
   gather_facts: false
   tasks:
-    - name: Clone the guest
-      ansible.builtin.include_role:
-        name: proxmox_motor
-      vars:
-        proxmox_is: kopyala
-
-    - name: Read Proxmox
-      ansible.builtin.include_role:
-        name: proxmox_motor
-      vars:
-        proxmox_result: "SSHPOCKET_RESULT proxmox.clone"
+    - name: Clone the guest, then read
+      block:
+        - name: Clone the guest
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_is: kopyala
+      always:                          # iş yarım kaldıysa da yeni hâli kartta görünsün
+        - name: Read Proxmox
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_result: "SSHPOCKET_RESULT proxmox.clone"
