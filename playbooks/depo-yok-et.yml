@@ -1,0 +1,17 @@
+# Depoyu içindekilerle ve diskiyle siler; sonra yeniden okur.
+- name: Delete the storage and its disk
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delete the storage and its disk
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: depoyoket
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.storage_destroy"

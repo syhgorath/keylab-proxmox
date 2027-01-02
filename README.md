@@ -40,6 +40,7 @@
 | `storage_add_smb` | değiştirir | e/h | Kullanıcılı SMB deposu ekler; parola terminalde sorulur |
 | `storage_set` | değiştirir | e/h | Deponun içeriğini değiştirir, açar ya da kapatır |
 | `storage_remove` | değiştirir | e/h | Depoyu Proxmox'tan kaldırır; dosyalar durur |
+| `storage_destroy` | siler | sunucu adı | depoyu içindekilerle ve diskiyle siler |
 | `host_disk_init` | değiştirir | e/h | sunucunun boş diskini biçimler, depo olarak ekler (ext4, LVM-thin, ZFS) |
 | `host_disk_wipe` | siler | sunucu adı | sunucunun kullanılmayan diskini sıfırlar |
 | `clone` | değiştirir | e/h | kapalı konuğun tam kopyasını açar |

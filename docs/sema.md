@@ -25,7 +25,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `reopen[]` | sunucu yeniden başlamadan önce açık olup şimdi kapalı duran konuklar (`kind`, `id`, `name`); kayıt 24 saat geçerlidir |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
-| `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi), `off` (kapatılmış), `where` (paylaşım ya da klasör), `content[]`, `used[]` (diski, ISO'su ya da snapshot'ı burada olan konuklar) |
+| `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi), `off` (kapatılmış), `where` (paylaşım ya da klasör), `content[]`, `used[]` (diski, ISO'su ya da snapshot'ı burada olan konuklar), `disks[]` (depo diskini tek başına kullanıyorsa diskleri; yalnız bunlar `storage_destroy` ile silinir) |
 | `hostDisks[]` | sunucunun fiziksel diskleri (okunamadıysa null): `path`, `id` (disk ya da içeriği değişince değişir), `model`, `serial`, `kind`, `size` (GB), `health`, `used` (boşsa disk boş), `where[]` (bağlı olduğu ya da açılışta bağlanacağı yer, LVM grubu), `guests[]` (diski doğrudan kullanan konuklar), `busy` (çekirdek kullanıyor) |
 | `tasks[]` | Proxmox'un son 30 görevi, yeniden eskiye: `type`, `id`, `user`, `start`, `end` (Unix sn; sürüyorsa 0), `status` (`OK`, `WARNINGS: n`, hata metni; sürüyorsa boş) |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
@@ -94,6 +94,7 @@ Boşlukla ayrılmış çiftler; yazılmayan değişmez. Kurulumu bitmemiş KeyLa
 - `storage_add`: `tur=nfs ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` (`backup`, `iso`, `vztmpl`, `images`, `rootdir`); `tur=smb … paylasim=yedek` (kullanıcısız paylaşım); `tur=klasor ad=disk1 yol=/mnt/disk1 …`. Bağlanamazsa Proxmox eklemeyi geri alır. Klasör sunucuda var olmalı, sistem klasörü olamaz; ayrı bir diskteyse `is_mountpoint` yazılır: disk takılı değilken Proxmox kök diske yazmaz.
 - `storage_add_smb`: `tur=smb … paylasim=yedek kullanici=ayse`. Parola istek denetlendikten sonra terminalde sorulur, `pvesm --password`'a stdin'den verilir; Proxmox onu `/etc/pve/priv/storage/<ad>.pw` dosyasında saklar.
 - `storage_set`: `ad=nas icerik=backup,iso acik=1`; yazılmayan değişmez, tanınmayan içerik türleri (`snippets`, `import`) korunur. Kullanılan içerik çıkarılmaz, kullanılan depo kapatılmaz.
+- `storage_destroy`: `ad=disk1 yedek=3`. Depoyu, içindekileri ve diskini siler. Sahipsiz bile olsa makine diski, korumalı yedek, aynı diskteki başka depo ya da yedek sayısının değişmesi durdurur.
 - `host_disk_init`: `disk=/dev/sdb kimlik=<hostDisks[].id> tur=ext4|lvmthin|zfs ad=disk1`. Yalnız boş disk; ext4 `/mnt/pve/<ad>` altına bağlanır. Yarıda kalırsa Proxmox'un ayırdığı kapalı depo kaydı kaldırılır.
 - `host_disk_wipe`: `disk=/dev/sdb kimlik=…`. `busy`, `guests[]` dolu ya da `where[]` bir depoya aitse durur (disk o an bağlı olmasa da).
 - `storage_remove`: `ad=nas`. Yalnız kayıt silinir, dosyalar durur; NFS ve SMB'de bağlantı da ayrılır. Bir konuk ya da zamanlanmış yedek kullanıyorsa, süren görev varsa ya da depo `local` ise kaldırılmaz.
