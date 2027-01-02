@@ -16,6 +16,7 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **Ayarlar (`settings`):** sunucuyla birlikte başlama, var olan container'ın adresi (DHCP ya da sabit IP), VM'e ISO takma ve çıkarma.
 - **Ek disk (`disk_add`):** container'a ve KeyLab'ın kurduğu açık VM'e seçilen klasöre bağlı disk, diğer VM'lere boş disk ekler.
 - **Ek disk silme (`disk_delete`):** kapalı konuğun ek diskini siler; açılış diskine ve snapshot'ta geçen diske dokunmaz.
+- **ZFS havuz sağlığı:** okuma, havuzların durumunu, bozulan ya da hata veren diskleri ve süren eşitlemeyi de yazar.
 - **ZFS aynası:** `host_disk_init` eş boyuttaki iki boş diski aynalı ZFS deposu yapar.
 - **Depoyu diskiyle silme (`storage_destroy`):** hazırlanmış depoyu içindekilerle birlikte siler, diski boşaltır. İçinde makine diski ya da korumalı yedek varsa ve sistemin kullandığı depolarda çalışmaz.
 - **Sunucunun diskleri (`host_disk_init`, `host_disk_wipe`):** fiziksel diskleri modeli, sağlığı ve kullanımıyla okur; boş diski ext4, LVM-thin ya da ZFS deposu yapar, kullanılmayan diski sıfırlar. Bir makinenin doğrudan kullandığı diske dokunmaz.

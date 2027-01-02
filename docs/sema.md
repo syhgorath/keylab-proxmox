@@ -27,6 +27,7 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
 | `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi), `off` (kapatılmış), `where` (paylaşım ya da klasör), `content[]`, `used[]` (diski, ISO'su ya da snapshot'ı burada olan konuklar), `disks[]` (depo diskini tek başına kullanıyorsa diskleri; yalnız bunlar `storage_destroy` ile silinir) |
 | `hostDisks[]` | sunucunun fiziksel diskleri (okunamadıysa null): `path`, `id` (disk ya da içeriği değişince değişir), `model`, `serial`, `kind`, `size` (GB), `bytes`, `health`, `used` (boşsa disk boş), `where[]` (bağlı olduğu ya da açılışta bağlanacağı yer, LVM grubu), `guests[]` (diski doğrudan kullanan konuklar), `busy` (çekirdek kullanıyor) |
+| `pools[]` | ZFS havuzları (okunamadıysa null): `name`, `state` (`ONLINE`, `DEGRADED`, …), `resilver` (eşitleme yüzdesi; sürmüyorsa -1), `lost` (kalıcı veri hatası var), `bad[]` (sorunlu diskler: `path`, `state`, `errors`, `disk` (`hostDisks[].path`; disk yerinde değilse boş)) |
 | `tasks[]` | Proxmox'un son 30 görevi, yeniden eskiye: `type`, `id`, `user`, `start`, `end` (Unix sn; sürüyorsa 0), `status` (`OK`, `WARNINGS: n`, hata metni; sürüyorsa boş) |
 | `guests[]` | konuklar (kalıplar hariç), numara sırasıyla |
 

@@ -1314,6 +1314,40 @@ def zfs_aygitlari():
     return r
 
 
+def zfs_havuzlari(diskler_):
+    """Havuzların sağlığı ve sorunlu diskleri. Metin okunur: JSON çıktısı yalnız ZFS 2.3 ve sonrasında var. Okunamazsa None."""
+    try:
+        rc, out, _ = kos("zpool", "status", "-PLp")
+    except Hata:
+        return None
+    if rc:
+        return None
+    r = []
+    for s in out.splitlines():
+        m = re.match(r" *(pool|state|scan|errors): *(.*)", s)
+        if m and m[1] == "pool":
+            r.append({"name": temiz(m[2]), "state": "", "resilver": -1, "lost": False, "bad": []})
+        elif not r:
+            continue
+        elif m and m[1] == "state":
+            r[-1]["state"] = temiz(m[2])
+        elif m and m[1] == "scan":
+            r[-1]["resilver"] = 0 if m[2].startswith("resilver in progress") else -1
+        elif m:
+            r[-1]["lost"] = bool(re.match(r"[0-9]+ data error|Permanent errors", m[2]))
+        elif r[-1]["resilver"] == 0 and re.search(r"([0-9.]+)% done", s):
+            r[-1]["resilver"] = int(float(re.search(r"([0-9.]+)% done", s)[1]))
+        elif re.match(r"\t +(?:/|[0-9]+ )", s):                                         # yalnız diskler; mirror-0 gibi gruplar değil
+            a = s.split()
+            durum, hata = (a[1:2] or [""])[0], sum(int(x) for x in a[2:5] if x.isdigit())
+            if durum in ("ONLINE", "AVAIL", "INUSE") and not hata:
+                continue
+            yol = a[a.index("was") + 1] if "was" in a[:-1] else a[0]
+            orada = a[0].startswith("/") and durum not in ("UNAVAIL", "REMOVED")      # yerinde olmayan diskin eski adı başka diske geçmiş olabilir
+            r[-1]["bad"].append({"path": temiz(yol), "state": temiz(durum), "errors": hata, "disk": next((d["path"] for d in diskler_ or [] if diskteki(d["path"], aygit(yol))), "") if orada else ""})
+    return r
+
+
 def hazir_depo(c, diskler_):
     """Depo, diskini tek başına kullanıyorsa (Hazırla'nın kurduğu düzen) → (diskler, içinde kalan birimler); değilse None. Sistemin paylaştığı depo buraya girmez."""
     tur, yol = c.get("type"), str(c.get("path") or "").rstrip("/")
@@ -2177,7 +2211,7 @@ def oku():
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "networks": [{"name": ad, **k} for ad, k in o["kopru"].items()], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
-                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depolar_diskleriyle(fiziksel), "hostDisks": fiziksel, "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "updateRemoves": kaldirilacaklar(), "update": guncelleme_durumu(), "newKernel": yeni_cekirdek(), "reopen": [{"kind": t, "id": n, "name": temiz(ad)} for t, n, ad in acilacaklar()], "guests": r}, ensure_ascii=False))
+                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depolar_diskleriyle(fiziksel), "hostDisks": fiziksel, "pools": zfs_havuzlari(fiziksel), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "updateRemoves": kaldirilacaklar(), "update": guncelleme_durumu(), "newKernel": yeni_cekirdek(), "reopen": [{"kind": t, "id": n, "name": temiz(ad)} for t, n, ad in acilacaklar()], "guests": r}, ensure_ascii=False))
 
 
 def main():
