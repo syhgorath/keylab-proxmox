@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Proxmox motoru: okuma, güç, boyut, VM ve container açma, tamamlama, snapshot, yedek, silme (sahte pvesh/pvesm/qm/pct/genisoimage/openssl; sunucuya bağlanmaz, VM açmaz)."""
+import base64
 import hashlib
 import json
 import os
@@ -112,7 +113,8 @@ if me == "apt-get":
     if s.get("kurhata"): print("E: Sub-process /usr/bin/dpkg returned an error code (1)"); bit(rc=100)
     s["paket"] = []; bit()
 if me == "pvesh" and a[0] == "create" and a[1].endswith("/stopall"):
-    for n, v in {**V, **C}.items(): v["status"] = v["status"] if n in s.get("kapanmaz", []) else "stopped"
+    secim = a[a.index("--vms") + 1].split(",") if "--vms" in a else {**V, **C}
+    for n, v in {**V, **C}.items(): v["status"] = v["status"] if n in s.get("kapanmaz", []) or n not in secim else "stopped"
     bit()
 if me == "pvesh" and a[0] == "create" and a[1].endswith("/startall"):
     for n in a[a.index("--vms") + 1].split(","): {**V, **C}[n]["status"] = "stopped" if n in s.get("acilmaz", []) else "running"
@@ -779,6 +781,50 @@ with tempfile.TemporaryDirectory() as tmp:
         yaz(dolu=["192.0.2.70"])
         red("dolu adres", "ayarla", "başka bir cihaz", ayar="ip=192.0.2.70/24 gw=192.0.2.1", **ISTEK_CT)
 
+        print("-- açılış sırası ve açıklama")
+        b64 = lambda x: base64.urlsafe_b64encode(x.encode()).decode().rstrip("=")  # noqa: E731
+        KAYIT_, NOTU = "keylab kullanici=ayse tur=docker var=35 hazir=1", "Ev sunucusu: çay=2\nikinci satır"
+
+        def ayarli(tur="vm", **ek):
+            yaz()
+            no = {"vm": "101", "ct": "102"}[tur]
+            degis(**{tur: {**state()[tur], no: {**state()[tur][no], **ek}}})
+        for ad, tur, ek, metin, bekle in (("sıra yazılır", "vm", {}, "sira=2 bekle=30", "qm set 101 --startup order=2,up=30"), ("yazılmayan korunur, eski biçim okunur", "ct", {"startup": "3,down=60"}, "bekle=5", "pct set 102 --startup order=3,up=5,down=60"), ("tek alan silinir", "vm", {"startup": "order=3,up=9"}, "bekle=yok", "qm set 101 --startup order=3"),
+                                          ("hepsi silinir", "vm", {"startup": "order=3"}, "sira=yok", "qm set 101 --delete startup"), ("sıfır geçerlidir", "vm", {}, "sira=0", "qm set 101 --startup order=0"), ("açıklama yazılır", "vm", {}, "not=" + b64("kisa"), "qm set 101 --description kisa"), ("açıklama silinir", "vm", {"description": "eski"}, "not=-", "qm set 101 --delete description"),
+                                          ("ikisi birden silinir", "vm", {"description": "eski", "startup": "order=1"}, "sira=yok not=-", "qm set 101 --delete startup,description")):
+            ayarli(tur, **ek)
+            check("sıra/açıklama: " + ad, (0, [bekle]), (lambda x: (x[0], x[2]) if x[0] == 0 else x)(dene("ayarla", ayar=metin, **(ISTEK_VM if tur == "vm" else ISTEK_CT))))
+        ayarli()
+        check("olmayanı silmek Proxmox'a gitmez", (0, []), (lambda x: (x[0], x[2]))(dene("ayarla", ayar="sira=yok not=-", **ISTEK_VM)))
+        for metin, kalan_ in (("not=" + b64(NOTU), KAYIT_ + "\n\n" + NOTU), ("not=-", KAYIT_)):
+            ayarli("ct", tags="keylab-ct", description="üste yazılan\n" + KAYIT_ + "\n\neski not")
+            check("KeyLab'ın kaydı korunur: " + metin[:5], (0, kalan_), (lambda x: (x[0], state()["ct"]["102"]["description"]))(dene("ayarla", ayar=metin, **ISTEK_CT)))
+        ayarli("vm", tags="keylab-vm", description="hazir=1")
+        red("kaydı okunamayan KeyLab konuğu", "ayarla", "kurulum kaydı okunamadı", ayar="not=" + b64("x"), **ISTEK_VM)
+        for ad, metin, aranan in (("harfli sıra", "sira=a", "3600"), ("uzun süre", "bekle=9999", "3600"), ("eksi", "sira=-1", "3600"), ("bozuk base64", "not=%%", "anlaşılamadı"), ("UTF-8 değil", "not=_w", "anlaşılamadı"), ("uzun açıklama", "not=" + b64("ç" * 301), "çok uzun"), ("denetim karakteri", "not=" + b64("a\x1bb"), "kullanılamayan"), ("sahte kayıt", "not=" + b64("x\nkeylab kullanici=root"), "kullanılamayan")):
+            ayarli()
+            red("açıklama: " + ad, "ayarla", aranan, ayar=metin, **ISTEK_VM)
+        Q101.write_text("#keylab kullanici=ayse hazir=1\n#\n#%C3%A7ay%3A 2\n#<b>x\nstartup: order=2,up=30\n\n[ilk]\n#eski\nstartup: order=9\n")
+        setup()
+        check("okuma: sıra ve açıklama", [({"order": 2, "up": 30, "down": -1}, "çay: 2\n<b>x")], [(g["startup"], g["note"]) for g in json.loads(run("oku")[1])["guests"] if g["id"] == "101"])
+
+        print("-- toplu güç")
+        COK = {"vm": {"101": {"status": "running", "name": "eski"}, "103": {"status": "stopped", "name": "kapali"}, "104": {"status": "running", "name": "yonlendirici"}}, "ct": {"102": {"status": "stopped", "name": "dns"}}}
+        hal = lambda: {n: v["status"][0] for k in ("vm", "ct") for n, v in state()[k].items() if not v.get("template")}  # noqa: E731
+        for ad, kw, guc_, sec, bekle in (("başlatma yalnız kapalı seçilenleri açar", {}, "start", "101:eski,102:dns", (0, {"101": "r", "102": "r", "103": "s", "104": "r"}, "Başlatıldı: dns (102).", True)), ("kapatma yalnız seçilenleri kapatır", {}, "shutdown", "101:eski,103:kapali", (0, {"101": "s", "102": "s", "103": "s", "104": "r"}, "Kapatıldı: eski (101).", True)),
+                                         ("kapanmayan bildirilir", {"kapanmaz": ["104"]}, "shutdown", "101:eski,104:yonlendirici", (3, {"101": "s", "102": "s", "103": "s", "104": "r"}, "kapanmayan: yonlendirici (104). Kapatıldı: eski (101).", True)), ("açılmayan bildirilir", {"acilmaz": ["102"]}, "start", "102:dns,103:kapali", (3, {"101": "r", "102": "s", "103": "r", "104": "r"}, "açılmayan: dns (102). Başlatıldı: kapali (103).", True)),
+                                         ("hepsi zaten açıksa dokunulmaz", {}, "start", "101:eski", (0, {"101": "r", "102": "s", "103": "s", "104": "r"}, "zaten açık", False))):
+            setup(**COK, **kw)
+            x = dene("guctoplu", guc=guc_, ayar="konuk=" + sec)
+            check("toplu: " + ad, bekle, (x[0], hal(), bekle[2] if bekle[2] in x[1] else x[1], "all " in calls()))
+        check("kapatma zorlamaz", True, (setup(**COK), dene("guctoplu", guc="shutdown", ayar="konuk=101:eski"), "--force-stop 0 --timeout 180 --vms 101" in calls())[2])
+        for ad, kw, guc_, sec, aranan in (("adı değişmiş", {}, "shutdown", "101:eski,104:baska", "adı değişmiş"), ("olmayan", {}, "start", "999:x", "yok ya da"), ("kalıp", {}, "start", "900:kalip", "yok ya da"), ("yinelenen", {}, "start", "102:dns,102:dns", "anlaşılamadı"), ("boş", {}, "start", "", "anlaşılamadı"), ("zorla durdurma", {}, "stop", "101:eski", "Güç işlemi"), ("seçenek sızdırma", {}, "start", "102:dns,--force", "anlaşılamadı")):
+            setup(**{**COK, **kw})
+            x = dene("guctoplu", guc=guc_, ayar="konuk=" + sec)
+            check("toplu red: " + ad, (1, True, False), (x[0], aranan in x[1], "all " in calls()))
+        degis(vm={**COK["vm"], "103": {**COK["vm"]["103"], "tags": "keylab-vm", "ide3": "local:iso/keylab-ayar-103.iso,media=cdrom"}})
+        check("toplu red: kurulumu bitmemiş", (1, True), (lambda x: (x[0], "kurulumu tamamlayın" in x[1]))(dene("guctoplu", guc="start", ayar="konuk=102:dns,103:kapali")))
+
         print("-- ek disk")
         for ad, hedef, kw, bekle in (("VM", ISTEK_VM, {}, "qm set 101 --scsi1 local-lvm:20"), ("container", ISTEK_CT, {"ayar": "yol=/mnt/veri"}, "pct set 102 --mp0 local-lvm:20,mp=/mnt/veri,backup=1")):
             yaz()
@@ -1428,7 +1474,7 @@ with tempfile.TemporaryDirectory() as tmp:
         kimlik = lambda d, seri, model, gb, used: hashlib.sha256(f"|/dev/{d}|{seri}||{model}|{gb * GIB}|{used}".encode()).hexdigest()[:16]  # noqa: E731
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
-                               ("disk-buyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "disk=scsi1 gb=5 yeni=6"}, "proxmox.disk_grow konuk=3"), ("disk-tasi.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "disk=scsi1 gb=5", "proxmox_store": "hizli"}, "proxmox.disk_move konuk=3"),
+                               ("guc-toplu.yml", {"proxmox_power": "start", "proxmox_setting": "konuk=101:eski"}, "proxmox.power_many konuk=3"), ("disk-buyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "disk=scsi1 gb=5 yeni=6"}, "proxmox.disk_grow konuk=3"), ("disk-tasi.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "disk=scsi1 gb=5", "proxmox_store": "hizli"}, "proxmox.disk_move konuk=3"),
                                ("depo-yok-et.yml", {"proxmox_setting": "ad=zhavuz yedek=0"}, "proxmox.storage_destroy konuk=3"), ("disk-degistir.yml", {"proxmox_setting": "havuz=ayna eski=9002 disk=/dev/sdb kimlik=%s" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.pool_disk_replace konuk=3"), ("disk-hazirla.yml", {"proxmox_setting": "disk=/dev/sdb kimlik=%s tur=zfs ad=disk1" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.host_disk_init konuk=3"), ("disk-sifirla.yml", {"proxmox_setting": "disk=/dev/sdc kimlik=%s" % kimlik("sdc", "S3", "ESKI", 100, "ntfs")}, "proxmox.host_disk_wipe konuk=3"),
                                ("ag-ekle.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "ag=vmbr0"}, "proxmox.net_add konuk=3"), ("ag-ayarla.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01 bagli=0"}, "proxmox.net_set konuk=3"), ("ag-sil.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01"}, "proxmox.net_delete konuk=3"), ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),

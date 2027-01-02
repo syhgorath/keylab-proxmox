@@ -4,14 +4,16 @@
   become: true
   gather_facts: false
   tasks:
-    - name: Grow the extra disk
-      ansible.builtin.include_role:
-        name: proxmox_motor
-      vars:
-        proxmox_is: diskbuyut
-
-    - name: Read Proxmox
-      ansible.builtin.include_role:
-        name: proxmox_motor
-      vars:
-        proxmox_result: "SSHPOCKET_RESULT proxmox.disk_grow"
+    - name: Grow the extra disk, then read
+      block:
+        - name: Grow the extra disk
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_is: diskbuyut
+      always:                          # iş yarım kaldıysa da yeni hâli kartta görünsün
+        - name: Read Proxmox
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_result: "SSHPOCKET_RESULT proxmox.disk_grow"
