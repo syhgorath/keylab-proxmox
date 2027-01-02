@@ -1297,6 +1297,111 @@ def acilista_baglanan():
     return [(aygit(a), y) for a, y in r if a.startswith("/dev/") and y.startswith("/")]
 
 
+def zfs_aygitlari():
+    """[(aygıt, havuz)]; ZFS yoksa boş"""
+    try:
+        rc, out, _ = kos("zpool", "list", "-vHPL")
+    except Hata:
+        return []
+    r, havuz = [], ""
+    for s in out.splitlines() if not rc else ():
+        ad = (s.split() or [""])[0]
+        if s[:1].strip():
+            havuz = ad
+        elif ad.startswith("/dev/"):
+            r.append((aygit(ad), havuz))
+    return r
+
+
+def hazir_depo(c, diskler_):
+    """Depo, diskini tek başına kullanıyorsa (Hazırla'nın kurduğu düzen) → (diskler, içinde kalan birimler); değilse None. Sistemin paylaştığı depo buraya girmez."""
+    tur, yol = c.get("type"), str(c.get("path") or "").rstrip("/")
+    if tur == "dir" and re.fullmatch(r"/mnt/pve/[^/]+", yol) and os.path.exists(KOK + "/etc/systemd/system/mnt-pve-%s.mount" % yol[9:].replace("-", "\\x2d")):
+        yer, kalan = yol, []
+    elif tur == "lvmthin":
+        yer, havuz = str(c.get("vgname")), str(c.get("thinpool"))
+        rc, out, err = kos("lvs", "--noheadings", "--separator", ",", "-o", "lv_name,pool_lv", yer)
+        if rc:
+            raise Hata("LVM bilgisi okunamadı: %s" % sebep(err))
+        birimler = [s.strip().split(",") for s in out.splitlines() if s.strip()]
+        if any(ad != havuz and ic != havuz for ad, ic in birimler):
+            return None
+        kalan = [ad for ad, _ in birimler if ad != havuz]
+    elif tur == "zfspool" and "/" not in str(c.get("pool")):
+        yer = str(c["pool"])
+        rc, out, err = kos("zfs", "list", "-H", "-o", "name", "-r", yer)
+        if rc:
+            raise Hata("ZFS bilgisi okunamadı: %s" % sebep(err))
+        kalan = [s.strip() for s in out.splitlines() if s.strip() not in ("", yer)]
+        if any(not re.fullmatch(r"(?:vm|base|subvol|basevol)-[0-9]+-.+", k[len(yer) + 1:]) for k in kalan):
+            return None
+    else:
+        return None
+    yollar = [d["path"] for d in diskler_ if yer in d["where"]]
+    return (yollar, kalan) if yollar else None
+
+
+def depolar_diskleriyle(diskler_):
+    """Genel bakış listesi; `disks` yalnız diskiyle birlikte silinebilecek depoda dolu"""
+    ayarlar, r = {}, depo_listesi()
+    try:
+        ayarlar = depo_ayarlari()
+    except Hata:
+        pass
+    for s in r:
+        try:
+            s["disks"] = (hazir_depo(ayarlar.get(s["name"], {}), diskler_ or []) or ([], []))[0]
+        except Hata:
+            s["disks"] = []
+    return r
+
+
+def depo_yok_et(i):
+    """`ad=disk1 yedek=3`: depoyu, içindekileri ve diskini siler. Proxmox içinde ne olduğuna bakmadan sildiği için her şey önceden denetlenir; yedek: kullanıcının gördüğü sayı."""
+    v = secenek(i, "ad", "yedek")
+    ad, c = depo_bul(v)
+    depo_serbest(ad, "silinmedi")
+    bosta_mi()
+    if ad not in depolar():
+        raise Hata("%s etkin değil; içinde ne olduğu görülemediği için silinmedi." % ad)
+    onceki = sunucu_diskleri(False)
+    yollar, kalan = hazir_depo(c, onceki) or ([], [])
+    if not yollar:
+        raise Hata("%s diskini tek başına kullanmıyor; diskiyle birlikte silinemez." % ad)
+    icerik = api("/nodes/%s/storage/%s/content" % (dugum(), ad))
+    kalan = sorted({k.split("/")[-1] for k in kalan + [str(x.get("volid", "")) for x in icerik if x.get("content") in ("images", "rootdir")]})
+    if kalan:
+        raise Hata("%s silinmedi: içinde makine diski duruyor (%s)." % (ad, ", ".join(temiz(k) for k in kalan[:10])))
+    yedek = [x for x in icerik if x.get("content") == "backup"]
+    if any(tam(x.get("protected")) for x in yedek):
+        raise Hata("%s silinmedi: içinde korumalı yedek var. Önce korumasını kaldırın." % ad)
+    if str(len(yedek)) != v.get("yedek"):
+        raise Hata("%s deposunda şimdi %d yedek var, listede farklıydı. \"Sunucudan oku\" deyip yeniden bakın." % (ad, len(yedek)))
+    kok = str(c.get("path") or c.get("vgname") or c.get("pool")).rstrip("/")
+    esi = sorted(a for a, x in depo_ayarlari().items() if a != ad and (x.get("vgname") == kok or str(x.get("pool") or "").split("/")[0] == kok or (str(x.get("path") or "") + "/").startswith(("" if c["type"] == "dir" else "/") + kok + "/")))
+    if esi:
+        raise Hata("%s silinmedi: aynı diski %s deposu da kullanıyor." % (ad, ", ".join(esi)))
+    klasor = kok if c["type"] == "dir" else "/" + kok
+    for yol in glob.glob(KOK + "/etc/pve/qemu-server/*.conf") + glob.glob(KOK + "/etc/pve/lxc/*.conf"):
+        if c["type"] != "lvmthin" and re.search(r"^[^#\n].*[ =:]%s(?:[/,]|$)" % re.escape(klasor), oku_dosya(yol[len(KOK):]), re.M):
+            raise Hata("%s silinmedi: %s numaralı makine %s klasörünü kullanıyor." % (ad, os.path.basename(yol)[:-5], klasor))
+    uc = {"dir": "directory/" + kok.split("/")[-1], "lvmthin": "lvmthin/" + str(c.get("thinpool")), "zfspool": "zfs/" + kok}[c["type"]]
+    rc, out, err = kos("pvesh", "delete", "/nodes/%s/disks/%s" % (dugum(), uc), *(["--volume-group", kok] if c["type"] == "lvmthin" else []), "--cleanup-config", "1", "--cleanup-disks", "1", sure=1800)
+    for _ in range(4):
+        dolu = [d["path"] for d in sunucu_diskleri(False) if d["path"] in yollar and d["used"]]
+        if rc or not dolu:
+            break
+        time.sleep(1)
+    duruyor = ad in depo_ayarlari()
+    if not duruyor and not dolu:
+        print("Depo diskiyle birlikte silindi: %s. Artık boş: %s." % (ad, ", ".join(yollar)))
+        return
+    neden = (re.findall(r"^TASK ERROR: (.+)$", out + "\n" + err, re.M) or [sebep(err if err.strip() else out)])[-1][:300].rstrip(".")
+    if duruyor and ad in depolar():
+        raise Hata("%s silinemedi: %s. Depo duruyor." % (ad, neden))
+    raise Yarim("%s silinirken kaldı: %s. Depo kaydı %s, disk %s." % (ad, neden, "duruyor" if duruyor else "silindi", "dolu" if dolu else "boş"))
+
+
 def sunucu_diskleri(saglik=True):
     """Sunucunun fiziksel diskleri. `id`, listeden sonra değişen ya da yerine başkası gelen diski ele verir: yeniden başlatma ve içerik değişimi de bozar."""
     rc, out, err = kos("pvs", "--noheadings", "-o", "pv_name,vg_name")
@@ -1304,7 +1409,7 @@ def sunucu_diskleri(saglik=True):
         raise Hata("LVM bilgisi okunamadı: %s" % sebep(err))
     yerler = [(aygit(p[0]), p[1]) for p in map(str.split, out.splitlines()) if len(p) == 2 and p[0].startswith("/dev/")]
     yerler += [(aygit(p[0]), p[1]) for p in map(str.split, oku_dosya("/proc/mounts").splitlines()) if len(p) > 1 and p[0].startswith("/dev/")]
-    yerler += acilista_baglanan()
+    yerler += acilista_baglanan() + zfs_aygitlari()
     dogrudan = []                                                                     # konuğa doğrudan verilmiş diskler; Proxmox bunları boş görür
     for klasor in ("qemu-server", "lxc"):
         for yol in glob.glob(KOK + "/etc/pve/%s/*.conf" % klasor):
@@ -1372,7 +1477,7 @@ def disk_sifirla(i):
     d = disk_bul(secenek(i, "disk", "kimlik"))
     if not d["used"]:
         raise Hata("%s zaten boş." % d["path"])
-    esi = sorted(a for a, c in depo_ayarlari().items() if any(c.get("vgname") == y or (str(c.get("path") or "") + "/").startswith(y.rstrip("/") + "/") for y in d["where"]))
+    esi = sorted(a for a, c in depo_ayarlari().items() if any(y in (c.get("vgname"), str(c.get("pool") or "").split("/")[0]) or (str(c.get("path") or "") + "/").startswith(y.rstrip("/") + "/") for y in d["where"]))
     if d["busy"] or esi:
         raise Hata("%s kullanılıyor (%s); silinmedi." % (d["path"], ", ".join([d["used"], *d["where"], *("%s deposu" % a for a in esi)])))
     rc, out, err = kos("pvesh", "set", "/nodes/%s/disks/wipedisk" % dugum(), "--disk", d["path"], sure=600)
@@ -2031,7 +2136,7 @@ def temiz(s):
 
 
 def oku():
-    o, r = ortam(), []
+    o, r, fiziksel = ortam(), [], diskler()
     for tur, no, m in konuklar():
         acik = m.get("status") == "running"
         g = {"kind": tur, "id": no, "name": temiz(m.get("name") or ""), "running": acik, "mine": bizim(tur, m), "stage": "", "cores": tam(m.get("cpus")), "memory": tam(m.get("maxmem")) // 1024 ** 2,
@@ -2059,7 +2164,7 @@ def oku():
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "networks": [{"name": ad, **k} for ad, k in o["kopru"].items()], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
-                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "hostDisks": diskler(), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "updateRemoves": kaldirilacaklar(), "update": guncelleme_durumu(), "newKernel": yeni_cekirdek(), "reopen": [{"kind": t, "id": n, "name": temiz(ad)} for t, n, ad in acilacaklar()], "guests": r}, ensure_ascii=False))
+                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depolar_diskleriyle(fiziksel), "hostDisks": fiziksel, "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "updateRemoves": kaldirilacaklar(), "update": guncelleme_durumu(), "newKernel": yeni_cekirdek(), "reopen": [{"kind": t, "id": n, "name": temiz(ad)} for t, n, ad in acilacaklar()], "guests": r}, ensure_ascii=False))
 
 
 def main():
@@ -2067,7 +2172,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "depoyoket": lambda: depo_yok_et(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:
