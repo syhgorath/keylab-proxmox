@@ -1,0 +1,17 @@
+# Ağ kartının köprüsünü, VLAN'ını, bağlantısını değiştirir; sonra yeniden okur.
+- name: Change the network card
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Change the network card
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: kartayarla
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.net_set"

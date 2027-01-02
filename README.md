@@ -33,6 +33,9 @@
 | `settings` | değiştirir | e/h | sunucuyla birlikte başlama, container adresi, VM'e takılı ISO |
 | `disk_add` | değiştirir | e/h | yeni, boş disk ekler |
 | `disk_delete` | **geri alınamaz** | sunucu adı yazılır | kapalı konuğun ek diskini siler |
+| `net_add` | değiştirir | e/h | ağ kartı ekler |
+| `net_set` | değiştirir | e/h | ağ kartının köprüsünü, VLAN'ını, bağlantısını değiştirir |
+| `net_delete` | değiştirir | e/h | ağ kartını siler |
 | `storage_add` | değiştirir | e/h | NFS, parolasız SMB ya da klasör deposu ekler |
 | `storage_add_smb` | değiştirir | e/h | Kullanıcılı SMB deposu ekler; parola terminalde sorulur |
 | `storage_set` | değiştirir | e/h | Deponun içeriğini değiştirir, açar ya da kapatır |

@@ -156,7 +156,7 @@ if me in ("qm", "pct") and a[0] in ("snapshot", "rollback", "delsnapshot"):
 if me == "qm":
     n = a[2] if a[0] == "guest" else a[1]
     if a[0] == "create":
-        V[n] = {"status": "stopped", **{a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}}; bit()
+        V[n] = {"status": "stopped", **{a[i][2:]: a[i + 1].replace("virtio,", "virtio=BC:24:11:AA:00:01,") for i in range(2, len(a), 2)}}; bit()
     if a[0] == "status": bit("status: " + V[n]["status"])
     if a[0] == "set": V[n].update({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); bit()
     if a[0] == "agent": bit(rc=0 if V[n]["status"] == "running" and V[n].get("kurulu") else 2)
@@ -795,6 +795,40 @@ with tempfile.TemporaryDirectory() as tmp:
         diskli_konuk(silinmez=1)
         check("Proxmox silmezse hata", (1, True), (lambda x: (x[0], "scsi1 olarak duruyor" in x[1]))(dene("disksil", **DV)))
 
+        print("-- ağ kartları")
+        MAC, MAC2 = "BC:24:11:AA:00:01", "BC:24:11:00:00:01"
+        N0 = "virtio=" + MAC + ",bridge=vmbr0,firewall=1,tag=5,rate=10"
+
+        def agli(**kw):
+            setup(ag=["vmbr0", "vmbr1"], **kw)
+            s = state()
+            s["vm"]["101"].update({"net0": N0, "net2": "e1000=BC:24:11:AA:00:03,bridge=vmbr1,link_down=1"})
+            s["ct"]["102"]["net0"] = "name=eth0,bridge=vmbr0,hwaddr=" + MAC2 + ",ip=dhcp,type=veth"
+            degis(**s)
+
+        agli()
+        Q101.write_text("net10: virtio=" + MAC + ",bridge=vmbr0\nnet2: e1000=bc:24:11:aa:00:03,bridge=vmbr1,tag=7,link_down=1\n")
+        check("kartlar sırayla okunur", [{"name": "net2", "mac": "BC:24:11:AA:00:03", "bridge": "vmbr1", "vlan": 7, "up": False, "address": ""}, {"name": "net10", "mac": MAC, "bridge": "vmbr0", "vlan": 0, "up": True, "address": ""}], json.loads(run("oku")[1])["guests"][0]["nets"])
+        for ad, is_, kw, ayar_, bekle in (("VM'e kart, boş yere", "kartekle", ISTEK_VM, "ag=vmbr1 vlan=20", "qm set 101 --net1 virtio,bridge=vmbr1,tag=20"), ("container'a DHCP kartı", "kartekle", ISTEK_CT, "ag=vmbr1 ip=dhcp", "pct set 102 --net1 name=eth1,bridge=vmbr1,ip=dhcp"),
+                                          ("container'a sabit adresli kart", "kartekle", ISTEK_CT, "ag=vmbr1 ip=10.0.0.5/24", "pct set 102 --net1 name=eth1,bridge=vmbr1,ip=10.0.0.5/24"),
+                                          ("köprü değişir, öbür ayarlar kalır", "kartayarla", ISTEK_VM, f"kart=net0 mac={MAC} ag=vmbr1", f"qm set 101 --net0 virtio={MAC},firewall=1,rate=10,bridge=vmbr1,tag=5"), ("VLAN kalkar", "kartayarla", ISTEK_VM, f"kart=net0 mac={MAC} vlan=yok", f"qm set 101 --net0 virtio={MAC},firewall=1,rate=10,bridge=vmbr0"),
+                                          ("bağlantı kesilir", "kartayarla", ISTEK_VM, f"kart=net0 mac={MAC} bagli=0", f"qm set 101 --net0 virtio={MAC},firewall=1,rate=10,bridge=vmbr0,tag=5,link_down=1"), ("bağlantı açılır", "kartayarla", ISTEK_VM, "kart=net2 mac=BC:24:11:AA:00:03 bagli=1", "qm set 101 --net2 e1000=BC:24:11:AA:00:03,bridge=vmbr1"),
+                                          ("container'da adres kalır", "kartayarla", ISTEK_CT, f"kart=net0 mac={MAC2} ag=vmbr1 vlan=9", f"pct set 102 --net0 name=eth0,hwaddr={MAC2},ip=dhcp,type=veth,bridge=vmbr1,tag=9"), ("kart silinir", "kartsil", ISTEK_VM, f"kart=net0 mac={MAC}", "qm set 101 --delete net0")):
+            agli()
+            check("ağ: " + ad, (0, [bekle]), (lambda x: (x[0], x[2]) if x[0] == 0 else x)(dene(is_, ayar=ayar_, **kw)))
+        for ad, is_, kw, ayar_, aranan in (("olmayan köprü", "kartekle", ISTEK_VM, "ag=vmbr9", "köprüsü bulunamadı"), ("köprüsüz", "kartekle", ISTEK_VM, "vlan=5", "köprüsünü seçin"), ("köprüde seçenek", "kartekle", ISTEK_VM, "ag=vmbr0,firewall=0", "köprüsü bulunamadı"), ("VLAN 4095", "kartekle", ISTEK_VM, "ag=vmbr0 vlan=4095", "1-4094"), ("VLAN metni", "kartekle", ISTEK_VM, "ag=vmbr0 vlan=5,x", "1-4094"),
+                                           ("VM'de adres", "kartekle", ISTEK_VM, "ag=vmbr0 ip=dhcp", "içinden ayarlanır"), ("bozuk adres", "kartekle", ISTEK_CT, "ag=vmbr0 ip=10.0.0.5", "Sabit IP"), ("MAC tutmaz", "kartayarla", ISTEK_VM, f"kart=net0 mac={MAC2} ag=vmbr1", "değişmiş"), ("MAC'siz", "kartsil", ISTEK_VM, "kart=net0", "değişmiş"), ("olmayan kart", "kartsil", ISTEK_VM, f"kart=scsi0 mac={MAC}", "bulunamadı"),
+                                           ("değişiklik yok", "kartayarla", ISTEK_VM, f"kart=net0 mac={MAC} ag=vmbr0 vlan=5 bagli=1", "Değişecek bir şey yok"), ("bozuk bağlı", "kartayarla", ISTEK_VM, f"kart=net0 mac={MAC} bagli=2", "anlaşılamadı"), ("ad değişmiş", "kartsil", {"konuk": "vm 101 baska"}, f"kart=net0 mac={MAC}", "artık")):
+            agli()
+            red("ağ " + ad, is_, aranan, ayar=ayar_, **kw)
+        agli(dolu=["10.0.0.5"])
+        red("ağ dolu adres", "kartekle", "başka bir cihaz", ayar="ag=vmbr1 ip=10.0.0.5/24", **ISTEK_CT)
+        agli(yanit={"qm set": "hotplug problem"})
+        check("ağ: Proxmox reddederse neden yazılır", (1, True), (lambda x: (x[0], "hotplug problem" in x[1]))(dene("kartsil", ayar=f"kart=net0 mac={MAC}", **ISTEK_VM)))
+        agli()
+        Q101.write_text("x: 1\n\n[PENDING]\ndelete: net0\n")
+        check("canlı çıkarılamayan kart yeniden başlatmayı bekler", (0, True), (lambda x: (x[0], "Yeniden başlatınca geçerli olur" in x[1]))(dene("kartsil", ayar=f"kart=net0 mac={MAC}", **ISTEK_VM)))
+
         print("-- NFS deposu, güncellemeler")
         N = "ad=nas sunucu=192.0.2.9 yol=/volume1/yedek icerik=backup,iso"
         setup()
@@ -1076,7 +1110,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
-                               ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
+                               ("ag-ekle.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "ag=vmbr0"}, "proxmox.net_add konuk=3"), ("ag-ayarla.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01 bagli=0"}, "proxmox.net_set konuk=3"), ("ag-sil.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01"}, "proxmox.net_delete konuk=3"), ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
                                ("iso-indir.yml", {"proxmox_iso": "26.04", "proxmox_store": "local"}, "proxmox.iso_download konuk=4"),
