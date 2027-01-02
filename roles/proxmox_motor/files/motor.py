@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -683,6 +684,40 @@ def guc(i):
     print("%s (%s) %s." % (m.get("name"), no, metin[is_]))
 
 
+def guc_toplu(i):
+    """`konuk=101:web1,102:dns` + start|shutdown: Proxmox'un açılış sırasıyla başlatır ya da ters sırayla kapatır. Önce hepsi denetlenir; zorlamaz."""
+    is_, secim = str(i.get("guc", "")), {}
+    if is_ not in ("start", "shutdown"):
+        raise Hata("Güç işlemi anlaşılamadı.")
+    for parca in secenek(i, "konuk").get("konuk", "").split(","):
+        x = re.fullmatch(r"([1-9][0-9]{2,8}):([A-Za-z0-9][A-Za-z0-9.-]{0,252})", parca)
+        if not x or x.group(1) in secim:
+            raise Hata("İstek anlaşılamadı: %s" % temiz(parca)[:60])
+        secim[x.group(1)] = x.group(2)
+    hepsi, l = {no: (tur, m) for tur, no, m in konuklar()}, []
+    for no, ad in secim.items():
+        tur, m = hepsi.get(no, ("", {}))
+        if not tur or str(m.get("name") or "") != ad:
+            raise Hata("%s numaralı konuk yok ya da adı değişmiş. Listeyi yeniden okuyun; hiçbir şey yapılmadı." % no)
+        hazir_mi(tur, no, m, api_ayar(tur, no))
+        if (m.get("status") == "running") == (is_ == "shutdown"):
+            l.append((tur, no, ad))
+    if not l:
+        print("Seçilenlerin hepsi zaten %s." % ("açık" if is_ == "start" else "kapalı"))
+        return
+    if is_ == "start":
+        kalan = konuklari_ac(l)
+    else:
+        kos("pvesh", "create", "/nodes/%s/stopall" % dugum(), "--force-stop", "0", "--timeout", "180", "--vms", ",".join(no for _, no, _ in l), sure=3600)
+        acik = {(t, n) for t, n, m in konuklar() if m.get("status") == "running"}
+        kalan = [k for k in l if k[:2] in acik]
+    biten = [k for k in l if k not in kalan]
+    if biten:
+        print("%s: %s." % ("Başlatıldı" if is_ == "start" else "Kapatıldı", liste_yaz(biten)))
+    if kalan:
+        raise Yarim("%s: %s.%s" % ("açılmayan" if is_ == "start" else "kapanmayan", liste_yaz(kalan), " %s: %s." % ("Başlatıldı" if is_ == "start" else "Kapatıldı", liste_yaz(biten)) if biten else ""))
+
+
 def sil(i):
     tur, no, m = konuk(i)
     if not bizim(tur, m):
@@ -845,6 +880,13 @@ def ayar_oku(tur, no):
     return {k: d.strip() for k, _, d in (s.partition(":") for s in ana.splitlines()) if re.fullmatch(r"[a-z]+[0-9]*", k)}
 
 
+def not_oku(tur, no):
+    """Kullanıcının notu. Ayar dosyasında açıklama, başı # olan ve yüzde kodlu satırlardır."""
+    ana = re.split(r"^\[", ayar_dosyasi(tur, no), maxsplit=1, flags=re.M)[0]
+    metin = aciklama_ayir("\n".join(urllib.parse.unquote(s[1:]) for s in ana.splitlines() if s.startswith("#")))[1]
+    return re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", metin)[:2000]
+
+
 def cd_surucu(c):
     """→ [(ad, takılı birim)]: VM'in CD sürücüleri"""
     return [(k, str(c[k]).split(",")[0]) for k in sorted(c) if re.fullmatch(r"(?:ide|sata|scsi)[0-9]+", k) and "media=cdrom" in str(c[k]) and "cloudinit" not in str(c[k])]
@@ -907,10 +949,44 @@ def secenek(i, *alanlar):
     return v
 
 
+NOT_SINIR = 600                                                                      # bayt; KeyLab'ın değişken sınırına base64 olarak sığar
+
+
+def aciklama_ayir(metin):
+    """Proxmox açıklaması → (KeyLab'ın kurulum kaydı, kullanıcının notu). Kayıt "keylab " ile başlayan satırdır."""
+    satirlar = str(metin or "").split("\n")
+    k = next((n for n, s in enumerate(satirlar) if re.match(r"keylab [a-z]+=", s)), -1)
+    return (satirlar[k] if k >= 0 else ""), "\n".join(satirlar[:max(k, 0)] + satirlar[k + 1:]).strip()
+
+
+def not_coz(deger):
+    """`not=` değeri: base64url UTF-8, silmek için `-`"""
+    if deger == "-":
+        return ""
+    try:
+        metin = base64.b64decode(deger + "=" * (-len(deger) % 4), altchars=b"-_", validate=True).decode("utf-8").replace("\r\n", "\n").strip()
+    except ValueError:
+        raise Hata("Açıklama anlaşılamadı.")
+    if not metin or len(metin.encode()) > NOT_SINIR or re.search(r"[\x00-\x09\x0b-\x1f\x7f]", metin) or re.search(r"^keylab [a-z]+=", metin, re.M):
+        raise Hata("Açıklama boş, çok uzun ya da kullanılamayan bir karakter içeriyor.")
+    return metin
+
+
+def sira_oku(c):
+    """startup → {order, up, down}; yazılmamış olan -1"""
+    d = {"order": -1, "up": -1, "down": -1}
+    for p in str(c.get("startup", "")).split(","):
+        k, _, x = p.rpartition("=")
+        if (k or "order") in d and x.isdigit():
+            d[k or "order"] = int(x)
+    return d
+
+
 def ayarla(i):
-    """`acilis=1|0 ip=dhcp | ip=…/24 gw=… iso=yok|<birim>`: yalnız yazılanlar değişir; önce hepsi denetlenir."""
+    """`acilis=1|0 ip=dhcp | ip=…/24 gw=… iso=yok|<birim> sira=2|yok bekle=30|yok kapan=60|yok not=<base64url>|-`: yalnız yazılanlar değişir; önce hepsi denetlenir."""
     tur, no, m = konuk(i)
-    v, c, kim, a, metin = secenek(i, "acilis", "ip", "gw", "iso"), api_ayar(tur, no), "%s (%s)" % (m.get("name"), no), [], []
+    v, c, kim, a, metin = secenek(i, "acilis", "ip", "gw", "iso", "sira", "bekle", "kapan", "not"), api_ayar(tur, no), "%s (%s)" % (m.get("name"), no), [], []
+    sil_ = []
     if not v:
         raise Hata("Değişecek bir şey yazılmadı.")
     hazir_mi(tur, no, m, c)
@@ -949,9 +1025,35 @@ def ayarla(i):
                 raise Hata("%s: boş CD sürücüsü yeri yok." % kim)
             a += ["--" + k, v["iso"] + ",media=cdrom"]
             metin.append("ISO takıldı")
-    rc, _, err = kos(KOMUT[tur][1], "set", no, *a, sure=120)
-    if rc:
-        raise Hata("%s: %s" % (kim, sebep(err)))
+    if {"sira", "bekle", "kapan"} & set(v):
+        d = sira_oku(c)
+        for k, ad in (("sira", "order"), ("bekle", "up"), ("kapan", "down")):
+            if k in v:
+                if not re.fullmatch(r"yok|[0-9]{1,4}", v[k]) or (v[k] != "yok" and int(v[k]) > 3600):
+                    raise Hata("Açılış sırası ve süreler 0 ile 3600 arasında olmalı.")
+                d[ad] = -1 if v[k] == "yok" else int(v[k])
+        yeni = ",".join("%s=%d" % x for x in d.items() if x[1] >= 0)
+        if yeni:
+            a += ["--startup", yeni]
+        elif c.get("startup"):
+            sil_.append("startup")
+        metin.append("açılış sırası değişti")
+    if "not" in v:
+        kayit, _ = aciklama_ayir(c.get("description"))
+        if bizim(tur, m) and not kayit:
+            raise Hata("%s: KeyLab'ın kurulum kaydı okunamadı; açıklama değiştirilmedi." % kim)
+        yeni = "\n\n".join(x for x in (kayit, not_coz(v["not"])) if x)
+        if yeni:
+            a += ["--description", yeni]
+        elif c.get("description"):
+            sil_.append("description")
+        metin.append("açıklama değişti")
+    if sil_:
+        a += ["--delete", ",".join(sil_)]
+    if a:
+        rc, _, err = kos(KOMUT[tur][1], "set", no, *a, sure=120)
+        if rc:
+            raise Hata("%s: %s" % (kim, sebep(err)))
     print("%s: %s.%s" % (kim, ", ".join(metin), " Bir bölümü yeniden başlatınca geçerli olur." if bekleyen(tur, no) else ""))
 
 
@@ -2229,7 +2331,7 @@ def ayar(tur, no):
     c = api("/nodes/%s/%s/%s/config" % (dugum(), KOMUT[tur][0], no))
     if not bizim(tur, c):
         raise Hata("%s KeyLab'dan açılmadı, dokunulmadı." % no)
-    c["bilgi"] = dict(p.split("=", 1) for p in str(c.get("description", "")).split() if "=" in p)
+    c["bilgi"] = dict(p.split("=", 1) for p in (aciklama_ayir(c.get("description"))[0] or str(c.get("description", ""))).split() if "=" in p)
     return c
 
 
@@ -2366,7 +2468,7 @@ def oku():
              "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no), "unused": 0}
         d = ayar_oku(tur, no)
         ag = net_ayir(d.get("net0", "")) if tur == "ct" else {}
-        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d), "root": (acilis_diski(tur, d) or [None])[0], "nets": ag_kartlari(d)})
+        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d), "root": (acilis_diski(tur, d) or [None])[0], "nets": ag_kartlari(d), "startup": sira_oku(d), "note": not_oku(tur, no)})
         if g["mine"]:
             c = ayar(tur, no)
             cevap = acik and (tur == "ct" or yanit(no))
@@ -2395,7 +2497,7 @@ def oku():
 
 def main():
     i = json.loads(globals().get("ISTEK") or "{}")
-    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
+    isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "guctoplu": lambda: guc_toplu(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
              "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "diskbuyut": lambda: disk_buyut(i), "disktasi": lambda: disk_tasi(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "depoyoket": lambda: depo_yok_et(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "diskdegistir": lambda: disk_degistir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}

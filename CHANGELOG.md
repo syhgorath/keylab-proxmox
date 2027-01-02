@@ -14,6 +14,8 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **ISO indirme (`iso_download`):** en yeni Ubuntu Server ISO'sunu seçilen depoya indirir, özetini doğrular.
 - **ISO silme (`iso_delete`):** Ubuntu Server ISO'sunu siler; bir VM'e takılıysa ya da bir snapshot'ta kullanılıyorsa silmez ve hangisi olduğunu yazar.
 - **Ayarlar (`settings`):** sunucuyla birlikte başlama, var olan container'ın adresi (DHCP ya da sabit IP), VM'e ISO takma ve çıkarma.
+- **Açılış sırası ve açıklama (`settings`):** konuğun Proxmox açılış sırası, bekleme süreleri ve açıklaması değişir; KeyLab'ın kurulum kaydı korunur.
+- **Toplu güç (`power_many`):** seçilen konukları açılış sırasıyla başlatır ya da düzgünce kapatır.
 - **Ek disk (`disk_add`):** container'a ve KeyLab'ın kurduğu açık VM'e seçilen klasöre bağlı disk, diğer VM'lere boş disk ekler. VM kapatılmadan bağlanır; yarıda kalan disk yeniden denemede kullanılır. Okuma, diskin bağlı olduğu klasörü de yazar; silinen diskin klasörü yeniden kullanılabilir.
 - **Ek disk büyütme (`disk_grow`):** diski büyütür; KeyLab'ın bağladığı diskte klasör de VM kapatılmadan büyür.
 - **Disk taşıma (`disk_move`):** VM'in ya da container'ın diskini başka depoya taşır; VM açık kalabilir.
