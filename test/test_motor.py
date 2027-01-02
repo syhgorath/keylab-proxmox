@@ -196,11 +196,13 @@ if me == "qm":
         if not " ".join(a).isascii(): ol("VM " + n + " qga command 'guest-exec' failed - got timeout")   # gerçek Proxmox harf sayısı kadar bayt yazar: mesajın sonu kesilir
         if k == "/bin/sh" and any("machine-id" in x for x in a): open(b + "/betik", "w").write(V[n].get("net0", "") + " | " + " ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
         if k == "/bin/sh" and any("mkfs" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("baglarc", 0), "exited": 1, "err-data": s.get("baglaerr", "x\ndisk-dolu\n")})
+        if k == "/bin/sh" and any("by-uuid" in x for x in a): open(b + "/fstab", "w").write(a[-1]); bit({"exitcode": s.get("fstabrc", 0), "exited": 1, "err-data": "fstab-dolu\n"})
+        if k == "/bin/sh" and any("findmnt -nro" in x for x in a): bit({"exitcode": 0, "exited": 1, "out-data": s.get("nerede", "")})
         if k == "/bin/sh" and any("pci/rescan" in x for x in a): bit({"exitcode": 0, "exited": 1})
         if k == "/bin/sh":
             if s.get("buyumez"): bit({"exitcode": 1, "exited": 1, "err-data": "x\nFAILED: kotu\n"})
             s["icerde"]["lsblk"] = s["buyumus"]; bit({"exitcode": 0, "exited": 1})
-        out = s["icerde"].get(os.path.basename(k))
+        out = s["icerde"].get(os.path.basename(k) + ("fstab" if "--fstab" in a and "findmntfstab" in s["icerde"] else ""))
         bit({"exitcode": 0 if out is not None else 1, "exited": 1, "out-data": out or ""})
 ol("beklenmeyen: " + me + " " + shlex.join(a))
 '''
@@ -804,6 +806,16 @@ with tempfile.TemporaryDirectory() as tmp:
         check("boyutu başka olan kullanılmaz", (0, True), (lambda x: (x[0], len(x[2]) == 1 and x[2][0].startswith("qm set 105 --scsi2 ")))(bagla({}, {"scsi1": KALAN["scsi1"].replace("20G", "200G")})))
         check("dolu olan atlanır, yeni disk eklenir", (3, True), (lambda x: (x[0], len(x[2]) == 1 and x[2][0].startswith("qm set 105 --scsi2 ")))(bagla({}, KALAN, baglarc=1)))
         check("yarım kalan yine görünmezse ikincisi eklenmez", (3, [], True), (lambda x: (x[0], x[2], "(scsi1)" in x[1] and "görünmedi (görünenler: sda sr0)" in x[1]))(bagla({}, KALAN, baglarc=1, baglaerr="disk-gorunmedi: sda sr0\n")))
+        kurulu({"findmnt": None}, ACIK, nerede="keylab0123456789ab /mnt/veri\nkeylab0123456789ac \ndrive /mnt/x\n")
+        q105 = b / "etc/pve/qemu-server/105.conf"
+        onceki = q105.read_text() if q105.exists() else None
+        q105.write_text("boot: order=scsi0\nscsi0: local-lvm:vm-105-disk-0,size=80G\nscsi1: %s\nscsi2: %s\nscsi3: local-lvm:vm-105-disk-5,size=3G\n" % (KALAN["scsi1"], KALAN["scsi1"].replace("89ab", "89ac")))
+        check("VM diskinin klasörü okunur; bağlı olmayan boş kalır", [("scsi1", "/mnt/veri"), ("scsi2", ""), ("scsi3", "")], [(d["name"], d["path"]) for g in json.loads(run("oku")[1])["guests"] if g["id"] == "105" for d in g["disks"]])
+        q105.unlink() if onceki is None else q105.write_text(onceki)
+        ESKIDEN = {"findmnt": None, "findmntfstab": "/mnt/veri UUID=x ext4\n"}
+        check("silinen diskten kalan satır engel değildir", (0, True, "/mnt/veri"), (lambda x: (x[0], len(x[2]) == 1, (b / "fstab").read_text()))(bagla(ESKIDEN)))
+        rc, ekran, c = bagla(ESKIDEN, fstabrc=1)
+        check("başkasının satırı engeldir", (1, True, []), (rc, "zaten bir disk" in ekran, c))
         # betik gerçekten koşar: disk ancak kartlar yeniden taranınca görünür
         y = b / "tarama"
         (y / "bin").mkdir(parents=True)
@@ -820,6 +832,8 @@ with tempfile.TemporaryDirectory() as tmp:
             betik = betik.replace(eski_, yeni_)
         cikti = subprocess.run(["/bin/sh", "-c", betik, "sh", "keylab1", "/yok"], capture_output=True, text=True, timeout=30).stderr.strip()
         check("bağlama betiği kartları yeniden taratıp diski seri numarasından bulur", ("disk-dolu", "-nro NAME /dev/sdb"), (cikti, (y / "lsblk").read_text().strip()))
+        for ad_ in ("NEREDE", "ESKI"):
+            check(ad_ + " geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(ad_ + r' = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
         check("bağlama betiği geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(r'BAGLA = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
 
         print("-- ek disk silme")

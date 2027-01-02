@@ -722,7 +722,7 @@ def ana_disk(tur, c):
 
 
 # VM'in içinde koşan betik ve argümanları yalnız ASCII olmalı: qm, mesajı harf sayısı kadar bayt yazıp keser; VM devamını bekler, istek zaman aşımına düşer.
-VM_NEDEN = {"disk-yok": "disk bulunamadı", "fs-buyumedi": "dosya sistemi büyütülemedi", "disk-gorunmedi": "yeni disk VM'de görünmedi", "disk-dolu": "yeni disk boş değil, biçimlendirilmedi"}
+VM_NEDEN = {"disk-yok": "disk bulunamadı", "fs-buyumedi": "dosya sistemi büyütülemedi", "disk-gorunmedi": "yeni disk VM'de görünmedi", "disk-dolu": "yeni disk boş değil, biçimlendirilmedi", "fstab-dolu": "bu klasöre zaten bir disk bağlı"}
 
 
 def vm_betik(no, sure, betik, *a):
@@ -971,6 +971,28 @@ systemctl daemon-reload >/dev/null 2>&1 || true
 """
 
 
+# sh -c NEREDE: her SCSI diskin seri numarası ve bağlı olduğu klasör
+NEREDE = r"""for s in /sys/block/sd*/device/vpd_pg80; do
+  d=${s%/device/vpd_pg80}; echo "$(tr -cd a-z0-9 < "$s") $(findmnt -nro TARGET "/dev/${d##*/}" | head -n 1)"
+done"""
+
+# sh -c ESKI sh <klasör>: silinen diskten kalan, KeyLab'ın yazdığı /etc/fstab satırını kapatır. Başkasının yazdığı ya da diski yerinde duran satıra dokunmaz.
+ESKI = r"""set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+uuid=$(awk -v y="$1" '$1 !~ /^#/ && $2 == y { n++; if ($0 == $1 " " y " ext4 defaults,nofail 0 2" && $1 ~ /^UUID=[0-9a-f-]+$/) u = substr($1, 6) } END { if (n == 1) print u }' /etc/fstab)
+if [ -z "$uuid" ] || [ -e "/dev/disk/by-uuid/$uuid" ] || blkid -U "$uuid" >/dev/null; then echo fstab-dolu >&2; exit 1; fi
+sed -i "s/^UUID=$uuid /#&/" /etc/fstab
+systemctl daemon-reload >/dev/null 2>&1 || true
+"""
+
+
+def disk_klasorleri(no, c):
+    """{scsi1: /mnt/veri}: KeyLab'ın eklediği disklerin açık VM'deki yeri"""
+    seri = {m[1]: k for k, d in c.items() if re.fullmatch(r"scsi[0-9]+", k) for m in [re.search(r",serial=(keylab[0-9a-f]{12})(?:,|$)", str(d))] if m}
+    out = (icerde("vm", no, "/bin/sh", "-c", NEREDE) or "") if seri else ""
+    return {seri[s]: yol for s, _, yol in (x.partition(" ") for x in out.splitlines()) if s in seri and yol.startswith("/")}
+
+
 def disk_ekle(i):
     """Yeni disk. `yol=/mnt/veri`: container'da zorunlu; VM'de yalnız KeyLab'ın kurduğu ve açık olanda, biçimlendirip bağlar. Yolsuz VM diski boş gelir."""
     tur, no, m = konuk(i)
@@ -992,7 +1014,7 @@ def disk_ekle(i):
             raise Hata("%s: bu klasöre zaten bir disk bağlı." % kim)
         if m.get("status") == "running" and (icerde(tur, no, "ls", "-A", yol) or "").strip():           # üstüne bağlanınca içindekiler görünmez olur
             raise Hata("%s: %s klasörü boş değil; boş ya da olmayan bir klasör yazın." % (kim, yol))
-        if tur == "vm" and (icerde(tur, no, "findmnt", "-n", yol) or icerde(tur, no, "findmnt", "--fstab", "-n", yol)):
+        if tur == "vm" and (icerde(tur, no, "findmnt", "-n", yol) or (icerde(tur, no, "findmnt", "--fstab", "-n", yol) and vm_betik(no, 60, ESKI, yol))):
             raise Hata("%s: bu klasöre zaten bir disk bağlı." % kim)
         deger += ",mp=%s,backup=1" % yol if tur == "ct" else ",discard=on,serial=" + seri
     yarim = "%s: disk eklendi (%s) ama klasöre bağlanamadı: %s. VM'i yeniden başlatıp aynı boyut ve klasörle yeniden deneyin; bu disk kullanılır."
@@ -2265,6 +2287,9 @@ def oku():
                 g["stage"] = ("installing" if acik and not cevap else "finish") if ayar_isosu(c, no) else "ready"
             g["user"], g["key"], g["ip"] = temiz(c["bilgi"].get("kullanici", "")), temiz(c["bilgi"].get("anahtar", "")), adres(tur, no) if cevap else ""
             if g["stage"] == "ready" and cevap:
+                yerler = disk_klasorleri(no, d) if tur == "vm" else {}
+                for x in g["disks"]:
+                    x["path"] = x["path"] or temiz(yerler.get(x["name"], ""))
                 disk = lsblk(no) if tur == "vm" else None
                 g["hostKey"], g["checks"], g["unused"] = parmak_izi(tur, no), kontrol(tur, no, c["bilgi"], disk), kullanilmayan(disk)
         r.append(g)
