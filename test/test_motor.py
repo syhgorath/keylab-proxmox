@@ -195,7 +195,8 @@ if me == "qm":
         k = a[a.index("--") + 1]
         if not " ".join(a).isascii(): ol("VM " + n + " qga command 'guest-exec' failed - got timeout")   # gerçek Proxmox harf sayısı kadar bayt yazar: mesajın sonu kesilir
         if k == "/bin/sh" and any("machine-id" in x for x in a): open(b + "/betik", "w").write(V[n].get("net0", "") + " | " + " ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
-        if k == "/bin/sh" and any("mkfs" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("baglarc", 0), "exited": 1, "err-data": "x\ndisk-dolu\n"})
+        if k == "/bin/sh" and any("mkfs" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("baglarc", 0), "exited": 1, "err-data": s.get("baglaerr", "x\ndisk-dolu\n")})
+        if k == "/bin/sh" and any("pci/rescan" in x for x in a): bit({"exitcode": 0, "exited": 1})
         if k == "/bin/sh":
             if s.get("buyumez"): bit({"exitcode": 1, "exited": 1, "err-data": "x\nFAILED: kotu\n"})
             s["icerde"]["lsblk"] = s["buyumus"]; bit({"exitcode": 0, "exited": 1})
@@ -798,6 +799,27 @@ with tempfile.TemporaryDirectory() as tmp:
         for ad, x, vmx, aranan in (("kapalı VM'de klasör", {}, {"status": "stopped"}, "açık ve yanıt veren"), ("yanıt vermeyen VM", {}, {"kurulu": False}, "açık ve yanıt veren"), ("dolu klasör", {"ls": "a\n"}, {}, "boş değil"), ("bağlı ya da fstab'da yazılı klasör", {"findmnt": "x\n"}, {}, "zaten bir disk")):
             rc, ekran, c = bagla(x, vmx)
             check("disk bağlama reddi: " + ad, (1, True, []), (rc, aranan in ekran, c))
+        KALAN = {"scsi1": "local-lvm:vm-105-disk-2,discard=on,serial=keylab0123456789ab,size=20G"}
+        check("yarım kalan disk yeniden kullanılır", (0, [], "keylab0123456789ab /mnt/veri", True), (lambda x: (x[0], x[2], (b / "betik").read_text(), "önceki denemeden kalan" in x[1]))(bagla({}, KALAN)))
+        check("boyutu başka olan kullanılmaz", (0, True), (lambda x: (x[0], len(x[2]) == 1 and x[2][0].startswith("qm set 105 --scsi2 ")))(bagla({}, {"scsi1": KALAN["scsi1"].replace("20G", "200G")})))
+        check("dolu olan atlanır, yeni disk eklenir", (3, True), (lambda x: (x[0], len(x[2]) == 1 and x[2][0].startswith("qm set 105 --scsi2 ")))(bagla({}, KALAN, baglarc=1)))
+        check("yarım kalan yine görünmezse ikincisi eklenmez", (3, [], True), (lambda x: (x[0], x[2], "(scsi1)" in x[1] and "görünmedi (görünenler: sda sr0)" in x[1]))(bagla({}, KALAN, baglarc=1, baglaerr="disk-gorunmedi: sda sr0\n")))
+        # betik gerçekten koşar: disk ancak kartlar yeniden taranınca görünür
+        y = b / "tarama"
+        (y / "bin").mkdir(parents=True)
+        (y / "bin/sleep").write_text("#!/bin/sh\n[ ! -s '%s/rescan' ] || printf '\\000\\200\\000\\007keylab1' > '%s/block/sdb/device/vpd_pg80'\n" % (y, y))
+        for d, icerik in (("sda", b"\0\x80\0\7keylab2"), ("sdb", None)):
+            (y / "block" / d / "device").mkdir(parents=True)
+            if icerik:
+                (y / "block" / d / "device/vpd_pg80").write_bytes(icerik)
+        (y / "bin/lsblk").write_text("#!/bin/sh\necho \"$@\" >> '%s/lsblk'\nexit 1\n" % y)
+        for p in (y / "bin").iterdir():
+            p.chmod(0o755)
+        betik = re.search(r'BAGLA = r"""(.*?)"""', SCRIPT, re.S).group(1)
+        for eski_, yeni_ in (("PATH=", "PATH=%s/bin:" % y), ("/sys/block", str(y / "block")), ("/sys/bus/pci/rescan", str(y / "rescan")), ("! -b", "! -n")):
+            betik = betik.replace(eski_, yeni_)
+        cikti = subprocess.run(["/bin/sh", "-c", betik, "sh", "keylab1", "/yok"], capture_output=True, text=True, timeout=30).stderr.strip()
+        check("bağlama betiği kartları yeniden taratıp diski seri numarasından bulur", ("disk-dolu", "-nro NAME /dev/sdb"), (cikti, (y / "lsblk").read_text().strip()))
         check("bağlama betiği geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(r'BAGLA = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
 
         print("-- ek disk silme")

@@ -735,6 +735,9 @@ def vm_betik(no, sure, betik, *a):
     if j.get("exitcode") == 0:
         return ""
     neden = temiz(sebep(str(j.get("err-data") or "")))
+    kod, _, gorunen = neden.partition(": ")
+    if kod.rstrip(":") == "disk-gorunmedi":
+        return "%s (görünenler: %s)" % (VM_NEDEN["disk-gorunmedi"], gorunen or "yok")
     return VM_NEDEN.get(neden, neden)
 
 
@@ -942,13 +945,19 @@ def ayarla(i):
 
 
 # VM'in içinde koşar: $1 yeni diskin seri numarası, $2 klasör. Diski yalnız seri numarasından bulur, boş değilse dokunmaz.
+# Proxmox, q35 Linux VM'inde ACPI ile canlı takmayı kapatır: takılan kart, içeride yeniden taranana kadar görünmeyebilir.
+TARA = "echo 1 > /sys/bus/pci/rescan"
+# Disk seri numarasıyla SCSI 0x80 sayfasından bulunur: /dev/disk/by-id adında Proxmox'un verdiği drive-scsiN yazar, seri numarası geçmez.
 BAGLA = r"""set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 disk=; i=0
 while :; do
-  for l in /dev/disk/by-id/*_"$1"; do [ ! -b "$l" ] || disk=$(readlink -f "$l"); done
+  for s in /sys/block/sd*/device/vpd_pg80; do
+    if grep -aqs "$1" "$s"; then d=${s%/device/vpd_pg80}; d=/dev/${d##*/}; [ ! -b "$d" ] || disk=$d; fi
+  done
   [ -z "$disk" ] || break
-  i=$((i + 1)); [ "$i" -le 30 ] || { echo disk-gorunmedi >&2; exit 1; }
+  i=$((i + 1)); [ "$i" -le 30 ] || { echo "disk-gorunmedi:" $(lsblk -dnro NAME) >&2; exit 1; }
+  [ "$i" -le 2 ] || echo 1 2>/dev/null > /sys/bus/pci/rescan || true
   sleep 1
 done
 [ "$(lsblk -nro NAME "$disk" | wc -l)" -eq 1 ] && [ -z "$(blkid -p "$disk" 2>/dev/null || true)" ] || { echo disk-dolu >&2; exit 1; }
@@ -986,6 +995,17 @@ def disk_ekle(i):
         if tur == "vm" and (icerde(tur, no, "findmnt", "-n", yol) or icerde(tur, no, "findmnt", "--fstab", "-n", yol)):
             raise Hata("%s: bu klasöre zaten bir disk bağlı." % kim)
         deger += ",mp=%s,backup=1" % yol if tur == "ct" else ",discard=on,serial=" + seri
+    yarim = "%s: disk eklendi (%s) ama klasöre bağlanamadı: %s. VM'i yeniden başlatıp aynı boyut ve klasörle yeniden deneyin; bu disk kullanılır."
+    for k in sorted(c) if yol and tur == "vm" else ():                                 # önceki denemeden bağlanmadan kalan disk; dolu olanı betik reddeder
+        eski = re.fullmatch(re.escape(depo) + r":[^,]+,(?:.*,)?serial=(keylab[0-9a-f]{12})(?:,.*)?", str(c[k])) if re.fullmatch(r"scsi[0-9]+", k) else None
+        if not eski or not re.search(r",size=%sG(?:,|$)" % boy.group(1), str(c[k])):
+            continue
+        hata = vm_betik(no, 600, BAGLA, eski.group(1), yol)
+        if not hata:
+            print("%s: önceki denemeden kalan %s GB disk (%s) %s klasörüne bağlandı." % (kim, boy.group(1), k, yol))
+            return
+        if hata != VM_NEDEN["disk-dolu"]:
+            raise Yarim(yarim % (kim, k, hata))
     ad = next((k for k in ("%s%d" % ("mp" if tur == "ct" else "scsi", n) for n in range(0 if tur == "ct" else 1, 31)) if k not in c), "")
     if not ad:
         raise Hata("%s: yeni disk için yer yok." % kim)
@@ -994,7 +1014,7 @@ def disk_ekle(i):
         raise Hata("%s: disk eklenemedi: %s" % (kim, sebep(err)))
     hata = vm_betik(no, 600, BAGLA, seri, yol) if yol and tur == "vm" else ""
     if hata:
-        raise Yarim("%s: disk eklendi (%s) ama klasöre bağlanamadı: %s. VM'i kapatıp diski silin, sonra yeniden deneyin." % (kim, ad, hata))
+        raise Yarim(yarim % (kim, ad, hata))
     print("%s: %s GB disk eklendi (%s).%s" % (kim, boy.group(1), ad, " %s klasöründe." % yol if yol else " VM'in içinde boş bir disk olarak görünür; biçimlendirip bağlamak size kalmış."))
 
 
@@ -1077,7 +1097,9 @@ def kart_ekle(i):
     bas = "virtio" if tur == "vm" else "name=" + next("eth%d" % n for n in range(33) if "eth%d" % n not in adlar)
     kart_yaz(tur, no, m, kim, "net%d eklendi (%s%s)" % (yer, ag, ", VLAN " + vlan if vlan else ""), "--net%d" % yer, ",".join([bas, "bridge=" + ag] + (["tag=" + vlan] if vlan else []) + (["ip=" + v["ip"]] if "ip" in v else [])))
     if tur == "vm":
-        print("Kart VM'in içinde ayrıca ayarlanmalı; adresini kendiliğinden almayabilir.")
+        if bizim(tur, m) and m.get("status") == "running" and yanit(no):
+            vm_betik(no, 30, TARA)                                                     # olmazsa kart yeniden başlatınca görünür
+        print("Kart VM'in içinde ayrıca ayarlanmalı; adresini kendiliğinden almayabilir. İçeride görünmüyorsa VM'i yeniden başlatın.")
     elif v.get("ip") == "dhcp" and m.get("status") == "running":
         print("Adres gelmezse container'ı yeniden başlatın.")
 
