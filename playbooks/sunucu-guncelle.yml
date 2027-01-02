@@ -1,0 +1,19 @@
+# Proxmox sunucusunun bekleyen paketlerini kurar; sunucuyu yeniden başlatmaz; sonra yeniden okur.
+- name: Install the updates of the server
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install the updates of the server, then read
+      block:
+        - name: Install the updates of the server
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_is: sunucuguncelle
+      always:                          # iş yarım kaldıysa da yeni hâli ekranda görünsün
+        - name: Read Proxmox
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_result: "SSHPOCKET_RESULT proxmox.host_update"

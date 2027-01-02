@@ -1,0 +1,36 @@
+# Açık konukları düzgünce kapatır, sunucuyu yeniden başlatır, önceden açık olanları açar; sonra yeniden okur.
+- name: Restart the server
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Restart the server, then read
+      block:
+        - name: Shut the guests down
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_is: sunucukapat
+
+        - name: Restart the server and wait for it
+          block:
+            - name: Restart the server and wait for it (at most 20 minutes)
+              ansible.builtin.reboot:
+                reboot_timeout: 1200
+                msg: "KeyLab"
+          rescue:
+            - name: Stop with the reason
+              ansible.builtin.fail:
+                msg: "Sunucu yeniden başlatılamadı ya da 20 dakikada geri gelmedi: {{ ansible_failed_result.msg | default('neden bildirilmedi') }}. Sunucuya ulaşılınca KeyLab'da \"Sunucudan oku\" deyin; kapatılan konukları oradan yeniden açabilirsiniz."
+
+        - name: Start the guests that were running before
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_is: sunucuac
+      always:                          # iş yarım kaldıysa da yeni hâli ekranda görünsün
+        - name: Read Proxmox
+          ansible.builtin.include_role:
+            name: proxmox_motor
+          vars:
+            proxmox_result: "SSHPOCKET_RESULT proxmox.host_reboot"
