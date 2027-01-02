@@ -18,7 +18,7 @@ import lib  # noqa: E402
 from lib import check_eq as check  # noqa: E402
 
 SCRIPT = (ROOT / "roles/proxmox_motor/files/motor.py").read_text(encoding="utf-8")
-KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | degistirme | gunluk | playbook; verilmezse hepsi
+KISIM = (sys.argv[1:] or [""])[0]                       # motor | container | degistirme | gunluk | sunucu | playbook; verilmezse hepsi
 PAROLA, OZET, PUB = "Gizli'{{ 1 }}\"parola", "$6$tuz$ozetozet", "ssh-ed25519 " + "A" * 68
 FAKE = r'''#!/usr/bin/env python3
 import json, os, re, shlex, shutil, sys
@@ -56,6 +56,27 @@ if me == "pvesh" and a[0] == "set":
     bit()
 if me == "pvesh" and a[:2] == ["create", "/cluster/backup"]:
     s["zaman"].append({a[i][2:]: a[i + 1] for i in range(2, len(a), 2)}); bit()
+if me == "systemctl" and a[-1] == "pve-guests": bit("active")
+if me == "systemctl": bit(rc=0 if s.get("guncelleniyor") else 3)
+if me == "systemd-run":
+    json.dump(s, open(b + "/durum", "w")); k = a.index("/bin/sh"); os.environ.update(x[9:].split("=", 1) for x in a[:k] if x.startswith("--setenv="))
+    if s.get("birimhata"): ol("Failed to start transient service unit")
+    os.execv("/bin/sh", a[k:])
+if me == "dpkg": bit(s.get("yarimpaket", "") if a[0] == "--audit" else None)
+if me == "apt-get" and a[0] == "update":
+    if s.get("depohata"): sys.stderr.write("W: x\nE: Failed to fetch %s  401 Unauthorized\nE: Some index files failed to download.\n" % s["depohata"]); bit(rc=100)
+    bit()
+if me == "apt-get" and a[0] == "-s": bit("".join("Inst %s [1] (2 x)\nConf %s (2 x)\n" % (p, p) for p in s.get("paket", [])) + "".join("Remv %s [1]\n" % p for p in s.get("kalkan", [])))
+if me == "apt-get":
+    print("Configuration file '/etc/ssh/sshd_config'\n ==> Modified\n ==> Keeping old config file as default.\n" + os.environ["DEBIAN_FRONTEND"])
+    if s.get("kurhata"): print("E: Sub-process /usr/bin/dpkg returned an error code (1)"); bit(rc=100)
+    s["paket"] = []; bit()
+if me == "pvesh" and a[0] == "create" and a[1].endswith("/stopall"):
+    for n, v in {**V, **C}.items(): v["status"] = v["status"] if n in s.get("kapanmaz", []) else "stopped"
+    bit()
+if me == "pvesh" and a[0] == "create" and a[1].endswith("/startall"):
+    for n in a[a.index("--vms") + 1].split(","): {**V, **C}[n]["status"] = "stopped" if n in s.get("acilmaz", []) else "running"
+    bit()
 if me == "pvesh" and a[0] == "delete": s["zaman"] = [z for z in s["zaman"] if z["id"] != a[1].split("/")[-1]]; bit()
 if me in ("qm", "pct") and a[0] == "clone":
     k = V if me == "qm" else C
@@ -72,7 +93,8 @@ if me == "pvesh":
     if p.endswith("/rrddata"): ol("yok") if s.get("durumsuz") else bit(s.get("rrd", []))
     if "/tasks/" in p: bit([{"n": n, "t": "satir %d" % n} for n in range(1, 21)])
     if p.endswith("/version"): bit({"version": "9.1.1", "release": "9.1"})
-    if p.endswith("/tasks"): ol("yok") if s.get("durumsuz") else bit([{"type": "vzdump", "id": "101", "user": "root@pam", "starttime": 50, "endtime": 60, "status": "job errors", "upid": "UPID:pve:0001:02:03:vzdump:101:root@pam:"}, {"type": "qmstart", "id": "101", "user": "root@pam", "starttime": 90}])
+    if p.endswith("/tasks") and "active" in a: bit(s.get("suren", []))
+    if p.endswith("/tasks"): ol("yok") if s.get("durumsuz") else bit([{"type": "vzdump", "id": "101", "user": "root@pam", "starttime": 50, "endtime": 60, "status": "job errors", "upid": "UPID:pve:0001:02:03:vzdump:101:root@pam:"}, {"type": "qmstart", "id": "101", "user": "root@pam", "starttime": 90, "status": "RUNNING"}])
     if p == "/cluster/nextid":
         if "--vmid" in a: bit(rc=2 if a[a.index("--vmid") + 1] in {**V, **C} else 0)
         bit(105)
@@ -163,7 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
     b = Path(tmp).resolve()
     for d in ("bin", "etc/pve/qemu-server", "etc/pve/lxc", "dev", "proc"):
         (b / d).mkdir(parents=True)
-    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl"):
+    for n in ("pvesh", "pvesm", "qm", "pct", "vzdump", "qmrestore", "pveam", "ping", "genisoimage", "openssl", "systemctl", "systemd-run", "apt-get", "dpkg"):
         (b / "bin" / n).write_text(FAKE.replace("/usr/bin/env python3", sys.executable), encoding="utf-8")
         (b / "bin" / n).chmod(0o755)
     (b / "proc/meminfo").write_text("MemTotal:       16000000 kB\n")
@@ -203,7 +225,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|pvesh create|pvesm free|pvesh delete|pvesh set|pvesm add|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|pvesm free|pvesh delete|pvesh set|pvesm add|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -842,6 +864,86 @@ with tempfile.TemporaryDirectory() as tmp:
         Q101.write_text(eski101)
         L102.write_text(eski102)
 
+    if KISIM in ("", "sunucu"):
+        print("-- sunucuyu güncelleme")
+        for d in ("boot", "etc/kernel", "proc/sys/kernel", "var/log", "var/lib"):
+            (b / d).mkdir(parents=True, exist_ok=True)
+        (b / "proc/sys/kernel/osrelease").write_text("7.0.9-36-pve\n")
+        cekirdek = lambda *l: [f.unlink() for f in (b / "boot").iterdir()] and None or [(b / "boot" / ("vmlinuz-" + x)).touch() for x in l]  # noqa: E731
+        sonuc, kayit, liste = b / "var/lib/keylab-proxmox/guncelleme", b / "var/log/keylab-guncelleme.log", b / "var/lib/keylab-proxmox/acilacak.json"
+        okunan = lambda *k: (lambda o: [o[x] for x in k])(json.loads(run("oku")[1]))  # noqa: E731
+        PAKET = ["pve-manager", "proxmox-kernel-7.0"]
+        setup(paket=PAKET, kalkan=["eskilib"])
+        check("okuma: kaldırılacak paket, güncelleme yok, yeni çekirdek yok; hiçbir şey değişmez", ([["eskilib"], None, "", []], []), (okunan("updateRemoves", "update", "newKernel", "reopen"), degistirdi()))
+        cekirdek("7.0.9-36-pve", "7.0.9-37-pve", "7.0.14-2-pve", "9.9.9-debian")
+        check("yeni çekirdek sayıyla karşılaştırılır", ["7.0.14-2-pve"], okunan("newKernel"))
+        (b / "etc/kernel/proxmox-boot-pin").touch()
+        check("sabitlenmiş çekirdekte uyarı yok", [""], okunan("newKernel"))
+        (b / "etc/kernel/proxmox-boot-pin").unlink()
+        setup(paket=PAKET)
+        rc, out, err = run("sunucuguncelle", ayar="kaldir=yok")
+        check("güncelleme: önce liste, sonra ayrı birimde kurulum", (0, "", True, True), (rc, err, [c.split()[0] for c in degistirdi()] == ["apt-get", "systemd-run", "apt-get"], "--unit=keylab-guncelleme" in calls() and "--force-confold dist-upgrade" in calls()))
+        check("korunan ayar dosyası ve yeni çekirdek yazılır", (True, True, True), ("2 paket" in out, "/etc/ssh/sshd_config" in out and ".dpkg-dist" in out, "7.0.14-2-pve" in out))
+        check("soru sorulmayacak ortamda kurulur; kayıt yalnız root'a açık", (True, 0o600, 0o600), ("noninteractive" in kayit.read_text(), kayit.stat().st_mode & 0o777, sonuc.stat().st_mode & 0o777))
+        check("okuma sonucu gösterir", [True, False, ["/etc/ssh/sshd_config"], []], (lambda g: [g["ok"], g["running"], g["kept"], g["log"]])(okunan("update")[0]))
+        (b / "cagri").write_text("")
+        rc, out, err = run("sunucuguncelle", ayar="kaldir=yok")
+        check("güncelse kurulum başlamaz, son sonuç durur", (0, True, False, True), (rc, "güncel" in out, "systemd-run" in calls(), sonuc.exists()))
+        setup(paket=PAKET, kurhata=1)
+        rc, out, err = run("sunucuguncelle", ayar="kaldir=yok")
+        check("yarıda kalırsa neden ve kayıt yeri yazılır", (3, True, True), (rc, "E: Sub-process" in err, "/var/log/keylab-guncelleme.log" in err))
+        check("okuma son satırları verir", [False, True], (lambda g: [g["ok"], any("E: Sub-process" in x for x in g["log"])])(okunan("update")[0]))
+        setup(guncelleniyor=1)
+        check("süren güncelleme okunur, ikincisi başlamaz", (True, 1, True, []), (okunan("update")[0]["running"],) + (lambda x: (x[0], "sürüyor" in x[2]))(run("sunucuguncelle", ayar="kaldir=yok")) + (degistirdi(),))
+        for ad, kw, ayar, aranan in (("depo alınamıyor", {"depohata": "https://enterprise.proxmox.com/x"}, "kaldir=yok", "No-Subscription"), ("başka depo", {"depohata": "https://ornek.test/x"}, "kaldir=yok", "ornek.test"), ("onaysız kaldırma", {"kalkan": ["a", "c"]}, "kaldir=a,b", "kaldırır: c."), ("proxmox-ve kaldırma", {"kalkan": ["proxmox-ve"]}, "kaldir=proxmox-ve", "kendisini"),
+                                     ("süren yedek", {"suren": [{"type": "vzdump", "id": "101", "status": "RUNNING"}]}, "kaldir=yok", "vzdump 101"), ("istek boş", {}, "", "anlaşılamadı"), ("istek bozuk", {}, "kaldir=$(x)", "anlaşılamadı"), ("fazla alan", {}, "kaldir=yok x=1", "anlaşılamadı")):
+            setup(paket=PAKET, **kw)
+            check(f"{ad}: hiçbir şey kurulmaz", (1, True, False), (lambda x: (x[0], aranan in x[2], "systemd-run" in calls()))(run("sunucuguncelle", ayar=ayar)))
+        setup(paket=PAKET, birimhata=1)
+        check("birim açılamazsa başarı denmez", (1, True), (lambda x: (x[0], "başlatılamadı" in x[2]))(run("sunucuguncelle", ayar="kaldir=yok")))
+        setup(paket=PAKET, kalkan=["a"], suren=[{"type": "vncproxy", "id": "101"}, {"type": "vzdump", "id": "1", "status": "OK", "endtime": 5}])
+        check("onaylanan kaldırma, açık konsol ve bitmiş iş engel değil", 0, run("sunucuguncelle", ayar="kaldir=a")[0])
+
+        print("-- sunucuyu yeniden başlatma")
+        durumlar = lambda: {n: v["status"] for k in ("vm", "ct") for n, v in state()[k].items() if not v.get("template")}  # noqa: E731
+        IKI = {"vm": {"101": {"status": "running", "name": "eski"}, "103": {"status": "stopped", "name": "kapali"}}, "ct": {"102": {"status": "running", "name": "dns"}}}
+        setup(**IKI)
+        rc, out, err = run("sunucukapat")
+        check("açıklar yazılır ve zorlanmadan kapatılır", (0, {"101": "stopped", "102": "stopped", "103": "stopped"}, True, [["vm", "101", "eski"], ["ct", "102", "dns"]], 0o600), (rc, durumlar(), "--force-stop 0" in calls(), json.loads(liste.read_text())["konuk"], liste.stat().st_mode & 0o777) if rc == 0 else (rc, err))
+        check("okuma yarıda kalanı gösterir", [[{"kind": "vm", "id": "101", "name": "eski"}, {"kind": "ct", "id": "102", "name": "dns"}]], okunan("reopen"))
+        check("yalnız önceden açık olanlar açılır, kayıt silinir", (0, {"101": "running", "102": "running", "103": "stopped"}, False, True), (lambda x: (x[0], durumlar(), liste.exists(), "eski (101), dns (102)" in x[1]))(run("sunucuac")))
+        check("ikinci kez: yapılacak yok", (0, True), (lambda x: (x[0], "zaten açık" in x[1]))(run("sunucuac")))
+        setup(**IKI)
+        run("sunucukapat")
+        s = state()
+        s["vm"]["101"]["name"], s["ct"]["102"]["status"] = "baska", "running"
+        degis(**s)
+        check("adı değişen konuk açılmaz, açık olana dokunulmaz", (0, "stopped", False), (lambda x: (x[0], durumlar()["101"], "startall" in calls()))(run("sunucuac")))
+        setup(**IKI)
+        run("sunucukapat")
+        liste.write_text(json.dumps({**json.loads(liste.read_text()), "zaman": int(time.time()) - 90000}))
+        check("eski kayıt sayılmaz", [[]], okunan("reopen"))
+        setup(**IKI, acilmaz=["102"])
+        run("sunucukapat")
+        check("açılmayan söylenir", (3, True, "running"), (lambda x: (x[0], "açılmayan: dns (102)" in x[2], durumlar()["101"]))(run("sunucuac")))
+        setup(**IKI, kapanmaz=["101"])
+        check("biri kapanmazsa kapananlar geri açılır, kayıt kalmaz", (1, True, {"101": "running", "102": "running", "103": "stopped"}, False), (lambda x: (x[0], "eski (101) kapanmadı; sunucu yeniden başlatılmadı, kapananlar yeniden açıldı." in x[2], durumlar(), liste.exists()))(run("sunucukapat")))
+        setup(**IKI, kapanmaz=["101"], acilmaz=["102"])
+        check("geri açılmayan da söylenir", (1, True), (lambda x: (x[0], "Yeniden açılmayan: dns (102)." in x[2]))(run("sunucukapat")))
+        for ad, kw, aranan in (("yedek sürüyor", {"suren": [{"type": "vzdump", "id": "101"}]}, "vzdump 101"), ("güncelleme sürüyor", {"guncelleniyor": 1}, "sürüyor"), ("yarım paket", {"yarimpaket": "x bozuk"}, "Yarım kalmış")):
+            setup(**IKI, **kw)
+            check(f"{ad}: hiçbir konuk kapatılmaz", (1, True, [], False), (lambda x: (x[0], aranan in x[2], degistirdi(), liste.exists()))(run("sunucukapat")))
+        setup(**IKI)
+        (b / "etc/pve/corosync.conf").touch()
+        check("kümede yeniden başlatılmaz", (1, True, []), (lambda x: (x[0], "küme" in x[2], degistirdi()))(run("sunucukapat")))
+        setup()
+        run("kur")
+        (b / "cagri").write_text("")
+        check("kurulum sürerken yeniden başlatılmaz", (1, True, []), (lambda x: (x[0], "web1 (105) kuruluyor" in x[2], [c for c in degistirdi() if c.startswith("pvesh create")]))(run("sunucukapat")))
+        setup(vm={}, ct={})
+        check("açık konuk yoksa kapatma komutu gitmez", (0, []), (run("sunucukapat")[0], degistirdi()))
+        liste.unlink()
+
     if KISIM in ("", "playbook"):
         print("-- playbook (gerçek Ansible, sahte terminal)")
         (b / "env.yml").write_text("all: {children: {proxmox: {hosts: {pve: {ansible_connection: local, ansible_become: false, ansible_python_interpreter: '%s'}}}}}\n" % sys.executable)
@@ -885,6 +987,14 @@ with tempfile.TemporaryDirectory() as tmp:
         kurulu(vmx={"status": "running", "ide2": "none,media=cdrom", "ide3": "none,media=cdrom"}, baglarc=1)
         rc, ekran = oyna("disk-ekle.yml", [], proxmox_guest="vm 105 web1", proxmox_size="disk=5", proxmox_store="local-lvm", proxmox_setting="yol=/mnt/veri")
         check("yarım kalan iş: işlem düşer, neden görünür, yeni hâli yine okunur", (True, True, True), (rc not in (0, None), "Yarım kaldı: web1 (105)" in ekran, "SSHPOCKET_RESULT proxmox.disk_add konuk=3" in ekran))
+        (b / "var/log").mkdir(parents=True, exist_ok=True)
+        setup(paket=["a"])
+        rc, ekran = oyna("sunucu-guncelle.yml", [], proxmox_setting="kaldir=yok")
+        check("sunucu güncelleme: sonuç satırı", (0, True, True), (rc, "1 paket kuruluyor" in ekran, "SSHPOCKET_RESULT proxmox.host_update konuk=2" in ekran) if rc == 0 else (rc, ekran[-1500:]))
+        rc, ekran = oyna("sunucu-baslat.yml", [])                                   # ansible yerel bağlantıda bilgisayarı yeniden başlatmayı reddeder
+        check("sunucu geri gelmezse işlem düşer, neden yazılır, kapatılanlar okunur", (True, True, True, ["101"]), (rc not in (0, None), "Sunucu yeniden başlatılamadı ya da 20 dakikada geri gelmedi" in ekran, "SSHPOCKET_RESULT proxmox.host_reboot konuk=2 calisan=0" in ekran, [g["id"] for g in json.loads(f.read_text())["reopen"]]))
+        rc, ekran = oyna("sunucu-ac.yml", [])
+        check("sonradan açma: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.host_resume konuk=2 calisan=1" in ekran) if rc == 0 else (rc, ekran[-1500:]))
         kurulu()
         rc, ekran = oyna("vm-tamamla.yml", [], proxmox_guest="vm 105 web1")
         check("tamamlama: sonuç satırı", (0, True), (rc, "SSHPOCKET_RESULT proxmox.vm_finish konuk=3 calisan=2 tamamlanacak=0" in ekran))

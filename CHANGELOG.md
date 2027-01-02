@@ -19,7 +19,9 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **NFS deposu (`storage_add`):** ağdaki bir NFS paylaşımını depo olarak ekler.
 - **Kopyalama (`clone`):** kapalı VM ya da container'ın tam kopyasını açar. KeyLab'ın kurduğu konukta makine kimliği, SSH sunucu anahtarı, ağ ayarındaki MAC adresi ve ad yenilenir; sabit IP'li container'ın kopyası DHCP'ye geçer.
 - **Zamanlanmış yedek (`backup_schedule`, `backup_schedule_delete`):** gün, saat, depo, konuklar ve saklanacak yedek sayısı; `backup_schedule_set` silmeden duraklatır ve sürdürür.
-- **İzleme:** okuma son 24 saatin işlemci ve bellek kullanımını ve sorunlu görevlerin son satırlarını da yazar; Proxmox'un bekleyen güncellemelerini de listeler (kurmaz).
+- **İzleme:** okuma son 24 saatin işlemci ve bellek kullanımını ve sorunlu görevlerin son satırlarını da yazar; Proxmox'un bekleyen güncellemelerini de listeler.
+- **Sunucuyu güncelleme (`host_update`):** paket listesini yeniler ve bekleyen paketleri kurar. Kurulum sunucuda ayrı bir iş olarak koşar, bağlantı kopsa da sürer. Değiştirilmiş ayar dosyaları korunur ve adları yazılır; önceden gösterilmeyen bir paket kaldırılacaksa hiçbir şey kurulmaz.
+- **Sunucuyu yeniden başlatma (`host_reboot`, `host_resume`):** açık konukları düzgünce kapatır, sunucuyu yeniden başlatır ve yalnız önceden açık olanları açar. Biri kapanmazsa sunucu yeniden başlatılmaz; yedek, kopyalama ya da güncelleme sürerken başlamaz.
 - **Güç (`power`):** VM ya da container'ı başlatma, kapatma, yeniden başlatma, zorla durdurma.
 - **Boyut (`resize`):** VM ve container'ın işlemci çekirdeğini ve belleğini değiştirme, diskini büyütme. Çalışan VM'de işlemci ve bellek yeniden başlatınca geçerli olur. KeyLab'ın kurduğu VM'de disk büyüyünce içindeki bölüm de büyür.
 - **Snapshot (`snapshot`, `snapshot_rollback`, `snapshot_delete`):** VM ve container'da snapshot alma, geri dönme, silme. Çalışan konuk geri dönüşten sonra yeniden başlatılır. Geri dönme, sunucu adı yazılarak onaylanır.

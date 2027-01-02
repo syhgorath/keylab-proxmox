@@ -717,6 +717,81 @@
         ],
         "prefix": "SSHPOCKET_RESULT proxmox.backup_protect"
       }
+    },
+    "host_update": {
+      "cmd": "ansible-playbook playbooks/sunucu-guncelle.yml",
+      "effects": [
+        "installs-package",
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "requires_vars": [
+        "proxmox_setting"
+      ],
+      "risk_vars": [],
+      "warnings": [
+        "Proxmox sunucusunun kendisini günceller: paket listesini yeniler, bekleyen paketlerin hepsini kurar. Sunucuyu yeniden başlatmaz.",
+        "Kurulum sunucuda sürer: bağlantı kopsa da yarıda kalmaz.",
+        "Değiştirdiğiniz ayar dosyaları korunur."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.host_update"
+      }
+    },
+    "host_reboot": {
+      "cmd": "ansible-playbook playbooks/sunucu-baslat.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "type-server-name",
+      "risk_vars": [],
+      "warnings": [
+        "Açık bütün VM ve container'ları düzgünce kapatır, sonra Proxmox sunucusunu YENİDEN BAŞLATIR. O sürede hiçbirine ulaşılamaz.",
+        "Sunucu geri gelince önceden açık olanlar yeniden açılır.",
+        "Sunucu geri gelmezse KeyLab uzaktan kurtaramaz: sunucunun başına geçmeniz ya da uzak konsolunuz gerekir."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.host_reboot"
+      }
+    },
+    "host_resume": {
+      "cmd": "ansible-playbook playbooks/sunucu-ac.yml",
+      "effects": [
+        "changes-config"
+      ],
+      "requires_sudo": true,
+      "confirm": "yes-no",
+      "risk_vars": [],
+      "confirm_in_app": true,
+      "warnings": [
+        "Sunucu yeniden başlamadan önce açık olan VM ve container'ları açar; diğerlerine dokunmaz."
+      ],
+      "outputs": {
+        "dir_var": "proxmox_scan_dir",
+        "format": "keyvalue-line",
+        "keys": [
+          "konuk",
+          "calisan",
+          "tamamlanacak"
+        ],
+        "prefix": "SSHPOCKET_RESULT proxmox.host_resume"
+      }
     }
   },
   "vars": [
@@ -801,7 +876,7 @@
       "type": "string",
       "default": "",
       "group": "Proxmox",
-      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`. KeyLab doldurur"
+      "description": "settings okur: `acilis=1 ip=192.168.1.50/24 gw=192.168.1.1 iso=yok` (yazılmayan değişmez). disk_add okur: `yol=/mnt/veri`. backup_protect okur: `koru=1`. backup_schedule_set okur: `acik=0`. clone okur: `ad=web2`. disk_delete okur: `disk=scsi1 gb=500`. storage_add okur: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso`. host_update okur: `kaldir=yok` ya da onaylanan paketler (`kaldir=a,b`). KeyLab doldurur"
     },
     {
       "name": "proxmox_schedule",

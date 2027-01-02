@@ -18,7 +18,11 @@ Her eylem sonunda Proxmox yeniden okunur ve sonuç kontrolcüde `<proxmox_scan_d
 | `series` | sunucunun son 24 saati: `cpu[]`, `memory[]`, 30 dakikalık 48 yüzde; ölçüm yoksa -1. Çalışan konuklarda da (en çok 40) aynı alan vardır |
 | `cds[]` | VM'e takılabilen bütün ISO'lar |
 | `schedules[]` | zamanlanmış yedekler: `id`, `on`, `when`, `store`, `guests[]`, `all`, `keep` (son kaç yedek; 0: belirtilmemiş), `next` (Unix sn) |
-| `updates[]` | bekleyen paketler: `name`, `from`, `to`; en çok 300, alınamazsa `null`. Listeyi Proxmox kendisi yeniler, KeyLab kurmaz |
+| `updates[]` | bekleyen paketler: `name`, `from`, `to`; en çok 300, alınamazsa `null`. Listeyi Proxmox günde bir yeniler |
+| `updateRemoves[]` | güncelleme kurulursa kaldırılacak paketler; hesaplanamazsa `null` |
+| `update` | KeyLab'dan başlatılan son sunucu güncellemesi: `running`, `ok`, `end` (Unix sn), `kept[]` (korunan ayar dosyaları), `log[]` (hatada son satırlar); hiç yoksa `null` |
+| `newKernel` | kurulu ama yeniden başlatma bekleyen çekirdek; yoksa ya da çekirdek sabitlenmişse boş |
+| `reopen[]` | sunucu yeniden başlamadan önce açık olup şimdi kapalı duran konuklar (`kind`, `id`, `name`); kayıt 24 saat geçerlidir |
 | `isos[]`, `bridges[]` | Ubuntu Server ISO'ları, ağ köprüleri |
 | `node` | sunucunun son ölçümü: `cpu` (%), `memory`, `memoryUsed` (MB), `disk`, `diskUsed` (kök disk, GB), `uptime` (sn), `version`; alınamazsa `null` |
 | `storages[]` | bütün depolar: `name`, `type`, `active`, `free`, `total` (GB), `iso` (ISO tutabilir mi) |
@@ -84,6 +88,12 @@ Boşlukla ayrılmış çiftler; yazılmayan değişmez. Kurulumu bitmemiş KeyLa
 - `clone`: `ad=web2`, depo `proxmox_store`'da. Konuk kapalı olmalı. Tam kopyadır. KeyLab'ın kurduğu konuğun kopyası ağ bağlantısı kesik olarak bir kez açılır, içinde `/etc/machine-id`, SSH sunucu anahtarı, ağ ayarında yazılı MAC adresi ve ad yenilenir, kapatılır. Yenilenemezse kopya durur ve uyarı yazılır. KeyLab'ın kurmadığı konuğun içine dokunulmaz.
 - `disk_delete`: `disk=scsi1 gb=500` (`disks[]`'ten). Konuk kapalı olmalı; boyut tutmazsa, disk snapshot'ta geçiyorsa ya da konuğun kendi diski değilse silinmez. Açılış diski silinemez. Geri alınamaz.
 - `storage_add`: `ad=nas sunucu=192.168.1.5 yol=/yedek icerik=backup,iso` (`backup`, `iso`, `vztmpl`, `images`, `rootdir`). Yalnız NFS; bağlanamazsa Proxmox eklemeyi geri alır.
+
+## Sunucu: güncelleme ve yeniden başlatma
+
+- `host_update`: `proxmox_setting` `kaldir=yok` ya da `kaldir=a,b` olur: kullanıcının gördüğü `updateRemoves[]`. Sıra: süren iş denetlenir → `apt-get update` (bir depo bile alınamazsa durur) → kurmadan denenir; onaylanmamış bir paket kaldırılacaksa durur → `apt-get dist-upgrade`, `keylab-guncelleme` adlı geçici systemd biriminde. Kayıt `/var/log/keylab-guncelleme.log`, sonuç `/var/lib/keylab-proxmox/guncelleme`. Ayar dosyalarında `--force-confold` kullanılır. Ana sürüm geçişi yapılmaz; paket depolarına dokunulmaz.
+- `host_reboot`: süren görev (`tasks --source active`, açık konsollar hariç), güncelleme, yarım paket kurulumu ya da kurulan bir VM varsa başlamaz; kümede çalışmaz. Açık konuklar `/var/lib/keylab-proxmox/acilacak.json`'a yazılır ve `stopall --force-stop 0` ile kapatılır. Biri kapanmazsa kapananlar açılır, sunucuya dokunulmaz. Sonra sunucu yeniden başlatılır, en çok 20 dakika beklenir, Proxmox'un kendi açılışı bitince yazılanlar `startall` ile, açılış sıralarıyla açılır.
+- `host_resume`: yalnız son adım; bağlantı yeniden başlatma sırasında koptuysa kullanılır.
 
 ## Zamanlanmış yedek: `proxmox_schedule`
 

@@ -118,13 +118,19 @@ def sunucu_durumu():
     return {"cpu": yuzde, "memory": tam(n.get("maxmem")) // 1024 ** 2, "memoryUsed": tam(n.get("mem")) // 1024 ** 2, "disk": tam(n.get("maxdisk")) // GB, "diskUsed": tam(n.get("disk")) // GB, "uptime": tam(n.get("uptime")), "version": temiz(surum)}
 
 
+def gorev_durumu(g):
+    """Süren görevde boş; Proxmox onu "RUNNING" diye yazar."""
+    d = temiz(g.get("status") or "")
+    return "" if d == "RUNNING" else d
+
+
 def gorevler():
     """Proxmox'un son görevleri, yeniden eskiye; durumu boş olan sürüyordur."""
     try:
         hepsi = api("/nodes/%s/tasks" % dugum(), "--source", "all", "--limit", "30")
     except Hata:
         return []
-    r = [{"type": temiz(g.get("type", "")), "id": temiz(g.get("id", "")), "user": temiz(g.get("user", "")), "start": tam(g.get("starttime")), "end": tam(g.get("endtime")), "status": temiz(g.get("status") or ""), "upid": str(g.get("upid", ""))} for g in hepsi]
+    r = [{"type": temiz(g.get("type", "")), "id": temiz(g.get("id", "")), "user": temiz(g.get("user", "")), "start": tam(g.get("starttime")), "end": tam(g.get("endtime")), "status": gorev_durumu(g), "upid": str(g.get("upid", ""))} for g in hepsi]
     r, n = sorted(r, key=lambda g: -g["start"]), 0
     for g in r:
         upid, g["log"] = g.pop("upid"), []
@@ -1005,6 +1011,180 @@ def guncellemeler():
         return None
 
 
+GUNCEL, KAYIT, SONUC = "keylab-guncelleme", "/var/log/keylab-guncelleme.log", "/var/lib/keylab-proxmox/guncelleme"   # systemd birimi, paket kaydı, "çıkış-kodu bitiş"
+ACILACAK = "/var/lib/keylab-proxmox/acilacak.json"                                  # yeniden başlatmadan önce açık olan konuklar
+EKRANLAR = {"vncproxy", "vncshell", "termproxy", "spiceproxy", "spiceshell"}         # açık konsol iş sayılmaz
+# Ayrı systemd biriminde koşar: bağlantı kopsa da sürer. Değiştirilmiş ayar dosyası korunur, yenisi yanına .dpkg-dist diye yazılır.
+KUR_PAKET = r"""umask 077
+e="-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+{ dpkg --force-confdef --force-confold --configure -a && apt-get -y -q -o DPkg::Lock::Timeout=300 $e dist-upgrade; } >"$1" 2>&1 </dev/null
+rc=$?
+echo "$rc $(date +%s)" >"$2.yeni" && mv "$2.yeni" "$2"
+exit $rc"""
+
+
+def guncelleme_suruyor():
+    return kos("systemctl", "is-active", "--quiet", GUNCEL)[0] == 0
+
+
+def guncelleme_durumu():
+    """KeyLab'dan başlatılan son güncelleme; hiç yoksa None."""
+    f, surer = oku_dosya(SONUC).split(), guncelleme_suruyor()
+    if not surer and len(f) != 2:
+        return None
+    kayit, tamam = oku_dosya(KAYIT), not surer and f[0] == "0"
+    return {"running": surer, "ok": tamam, "end": 0 if surer else tam(f[1]), "kept": korunanlar(kayit), "log": [] if tamam or surer else [temiz(s) for s in kayit.splitlines()[-15:]]}
+
+
+def korunanlar(kayit):
+    return sorted({temiz(y) for y in re.findall(r"^Configuration file '(/[^']+)'", kayit, re.M)})[:50]
+
+
+def deneme_kur():
+    """Kurmadan dener → (kurulacak, kaldırılacak) paket adları."""
+    rc, out, err = kos("apt-get", "-s", "-q", "dist-upgrade", sure=180)
+    if rc:
+        raise Hata("Paketler hesaplanamadı: %s" % sebep(err))
+    return [re.findall(r"^%s (\S+)" % k, out, re.M) for k in ("Inst", "(?:Remv|Purg)")]
+
+
+def kaldirilacaklar():
+    try:
+        return [temiz(p) for p in deneme_kur()[1]][:100]
+    except Hata:
+        return None
+
+
+def yeni_cekirdek():
+    """Kurulu ama çalışmayan yeni çekirdek; yoksa ya da elle bir çekirdek sabitlenmişse boş."""
+    sira = lambda s: [int(x) for x in re.findall(r"\d+", s)]  # noqa: E731
+    calisan = oku_dosya("/proc/sys/kernel/osrelease").strip()
+    kurulu = [os.path.basename(y)[len("vmlinuz-"):] for y in glob.glob(KOK + "/boot/vmlinuz-*-pve")]
+    en = max(kurulu, key=sira, default="")
+    return temiz(en) if calisan and en and sira(en) > sira(calisan) and not os.path.exists(KOK + "/etc/kernel/proxmox-boot-pin") else ""
+
+
+def bosta_mi():
+    """Sunucuyu ilgilendiren işten önce: yedek, kopyalama, güncelleme gibi süren iş varsa durur."""
+    if guncelleme_suruyor():
+        raise Hata("Sunucuda güncelleme sürüyor. Bitmesini bekleyin.")
+    surenler = [g for g in api("/nodes/%s/tasks" % dugum(), "--source", "active") if not gorev_durumu(g) and not g.get("endtime") and g.get("type") not in EKRANLAR]
+    if surenler:
+        raise Hata("Proxmox'ta süren iş var: %s. Bitince yeniden deneyin." % ", ".join(temiz("%s %s" % (g.get("type", ""), g.get("id") or "")).strip() for g in surenler[:5]))
+
+
+def sunucu_guncelle(i):
+    """`kaldir=yok` ya da `kaldir=a,b`: kullanıcının gördüğü kaldırılacak paketler; fazlası çıkarsa kurmaz."""
+    onay = secenek(i, "kaldir").get("kaldir", "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9+.:,-]*", onay):
+        raise Hata("Kaldırılacak paketler anlaşılamadı.")
+    bosta_mi()
+    rc, _, err = kos("apt-get", "update", "-q", "-o", "APT::Update::Error-Mode=any", "-o", "DPkg::Lock::Timeout=120", sure=900)
+    if rc:
+        neden = next((s[3:] for s in err.splitlines() if s.startswith("E: ")), sebep(err))[:300]
+        raise Hata("Paket listesi yenilenemedi, hiçbir şey kurulmadı: %s%s" % (neden, " Aboneliğiniz yoksa Proxmox'un Repositories sayfasında enterprise deposunu kapatıp No-Subscription deposunu açın." if "enterprise.proxmox.com" in err else ""))
+    kur_, kaldir = deneme_kur()
+    fazla = sorted(set(kaldir) - set(onay.split(",")))
+    if "proxmox-ve" in kaldir:
+        raise Hata("Bu güncelleme Proxmox'un kendisini (proxmox-ve) kaldırırdı; hiçbir şey kurulmadı. Paket depolarını denetleyin.")
+    if fazla:
+        raise Hata("Bu güncelleme şu paketleri kaldırır: %s. Hiçbir şey kurulmadı; \"Sunucudan oku\" deyip listeyi görün, sonra yeniden deneyin." % ", ".join(fazla[:20]))
+    if not kur_ and not kaldir:
+        print("Sunucu güncel; kurulacak paket yok.")
+        return
+    os.makedirs(KOK + os.path.dirname(SONUC), mode=0o700, exist_ok=True)
+    if os.path.exists(KOK + SONUC):
+        os.unlink(KOK + SONUC)
+    print("%d paket kuruluyor." % len(kur_))
+    rc, _, err = kos("systemd-run", "--quiet", "--wait", "--collect", "--unit=" + GUNCEL, "--setenv=DEBIAN_FRONTEND=noninteractive", "--setenv=APT_LISTCHANGES_FRONTEND=none", "--setenv=UCF_FORCE_CONFFOLD=1", "--setenv=LC_ALL=C",
+                     "--setenv=PATH=" + os.environ.get("PATH", ""), "/bin/sh", "-c", KUR_PAKET, "sh", KOK + KAYIT, KOK + SONUC, sure=UZUN)
+    if not os.path.exists(KOK + SONUC):
+        raise Hata("Güncelleme başlatılamadı ya da sonucu okunamadı: %s" % sebep(err))
+    kayit = oku_dosya(KAYIT)
+    if rc:
+        neden = [s for s in kayit.splitlines() if s.startswith(("E: ", "dpkg: error"))]
+        raise Yarim("güncelleme tamamlanamadı: %s. Ayrıntı sunucuda: %s. Yeniden \"Güncelle\" demek kaldığı yerden sürdürür." % ((neden or [sebep(kayit)])[0][:300].rstrip("."), KAYIT))
+    print("Güncelleme bitti.")
+    if korunanlar(kayit):
+        print("Değiştirdiğiniz ayar dosyaları korundu: %s. Paketle gelen yenileri yanlarında .dpkg-dist adıyla duruyor." % ", ".join(korunanlar(kayit)))
+    if yeni_cekirdek():
+        print("Yeni çekirdek (%s) sunucu yeniden başlayınca devreye girer." % yeni_cekirdek())
+
+
+def acilacaklar(saat=24):
+    """Yeniden başlatmadan önce açık olup şimdi kapalı duran konuklar: [(tür, numara, ad)]. Eski kayıt sayılmaz."""
+    try:
+        k = json.loads(oku_dosya(ACILACAK))
+        eski = {tuple(x) for x in k["konuk"]} if time.time() - k["zaman"] < saat * 3600 else set()
+    except (ValueError, KeyError, TypeError):
+        return []
+    return [(t, n, str(m.get("name") or "")) for t, n, m in konuklar() if (t, n, str(m.get("name") or "")) in eski and m.get("status") != "running"]
+
+
+def liste_yaz(l):
+    return ", ".join("%s (%s)" % (temiz(ad), no) for _, no, ad in l)
+
+
+def konuklari_ac(l):
+    """Verilen konukları Proxmox'un açılış sırasıyla açar → açılmayanlar."""
+    if not l:
+        return []
+    kos("pvesh", "create", "/nodes/%s/startall" % dugum(), "--force", "1", "--vms", ",".join(no for _, no, _ in l), sure=3600)
+    son = time.time() + float(os.environ.get("MOTOR_BEKLE", "180"))
+    while True:
+        acik = {(t, n) for t, n, m in konuklar() if m.get("status") == "running"}
+        kalan = [k for k in l if k[:2] not in acik]
+        if not kalan or time.time() >= son:
+            return kalan
+        time.sleep(3)
+
+
+def sunucu_kapat(i):
+    """Yeniden başlatmadan önce: açık konukları yazar ve düzgünce kapatır. Biri kapanmazsa kapananları geri açar, sunucu yeniden başlatılmaz."""
+    if os.path.exists(KOK + "/etc/pve/corosync.conf"):
+        raise Hata("Bu Proxmox bir kümenin parçası; yeniden başlatmayı Proxmox ekranından yapın.")
+    bosta_mi()
+    if kos("dpkg", "--audit")[1].strip():
+        raise Hata("Yarım kalmış paket kurulumu var; sunucu böyle yeniden başlatılmaz. Önce \"Güncelle\" deyin.")
+    acik = []
+    for tur, no, m in konuklar():
+        if m.get("status") != "running":
+            continue
+        ad = str(m.get("name") or "")
+        if tur == "vm" and bizim(tur, m) and ayar_isosu(ayar(tur, no), no) and not yanit(no):
+            raise Hata("%s (%s) kuruluyor; bitmesini bekleyin." % (temiz(ad), no))
+        acik.append((tur, no, ad))
+    os.makedirs(KOK + os.path.dirname(ACILACAK), mode=0o700, exist_ok=True)
+    with open(KOK + ACILACAK, "w", encoding="utf-8") as f:
+        json.dump({"zaman": int(time.time()), "konuk": acik}, f)
+    if not acik:
+        print("Açık konuk yok.")
+        return
+    _, _, err = kos("pvesh", "create", "/nodes/%s/stopall" % dugum(), "--force-stop", "0", "--timeout", "180", sure=3600)
+    kapanan = acilacaklar()
+    kalan = [k for k in acik if k not in kapanan]
+    if kalan:
+        acilmayan = konuklari_ac(kapanan)
+        os.unlink(KOK + ACILACAK)
+        raise Hata("%s kapanmadı; sunucu yeniden başlatılmadı%s%s Kapanmayanı \"Zorla durdur\" ile kapatıp yeniden deneyebilirsiniz; kaydedilmemiş veri kaybolabilir." % (
+            liste_yaz(kalan), ", kapananlar yeniden açıldı." if kapanan and not acilmayan else ".", " Yeniden açılmayan: %s." % liste_yaz(acilmayan) if acilmayan else ""))
+    print("Kapatıldı: %s." % liste_yaz(acik))
+
+
+def sunucu_ac(i):
+    """Önceden açık olanları açar. Proxmox'un kendi açılışı (pve-guests) bitmeden karışmaz."""
+    son = time.time() + float(os.environ.get("MOTOR_BEKLE", "600"))
+    while kos("systemctl", "is-active", "pve-guests")[1].strip() not in ("active", "failed") and time.time() < son:
+        time.sleep(3)
+    l = acilacaklar()
+    kalan = konuklari_ac(l)
+    if os.path.exists(KOK + ACILACAK):
+        os.unlink(KOK + ACILACAK)
+    if kalan:
+        raise Yarim("açılmayan: %s. Diğerleri açık." % liste_yaz(kalan))
+    print("Açıldı: %s." % liste_yaz(l) if l else "Önceden açık olanların hepsi zaten açık.")
+
+
 # kopyanın içinde koşar: aynı makine kimliğiyle DHCP aynı adresi verebilir, aynı SSH anahtarı iki sunucuyu ayırt edilemez yapar.
 # $1 yeni ad, gerisi eski=yeni MAC: Ubuntu kurucusu ağ ayarını MAC'e bağlar, kopyanın MAC'i başka olduğu için ağa çıkamazdı
 KIMLIK = r"""set -eu
@@ -1496,7 +1676,7 @@ def oku():
     print(json.dumps({"schema": SEMA, "kvm": o["kvm"], "cluster": o["kume"], "cores": o["cekirdek"], "memory": o["bellek"], "next": str(api("/cluster/nextid")),
                       "stores": [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o["depo"].items())], "isos": sorted(o["iso"], reverse=True), "bridges": o["ag"], "networks": [{"name": ad, **k} for ad, k in o["kopru"].items()], "templates": [{"name": ad, "ready": bool(b)} for ad, b in sorted(sablonlar(o["sablon"]).items(), reverse=True)],
                       **{k: [{"name": ad, "free": b, "total": t} for ad, (b, t) in sorted(o[v].items())] for k, v in (("ctStores", "ct"), ("backupStores", "yedek"))},
-                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "guests": r}, ensure_ascii=False))
+                      "backups": yedekler(o["yedek"]), "node": sunucu_durumu(), "storages": depo_listesi(), "tasks": gorevler(), "series": seri[0], "cds": sorted(o["cd"]), "schedules": zamanlar(), "updates": guncellemeler(), "updateRemoves": kaldirilacaklar(), "update": guncelleme_durumu(), "newKernel": yeni_cekirdek(), "reopen": [{"kind": t, "id": n, "name": temiz(ad)} for t, n, ad in acilacaklar()], "guests": r}, ensure_ascii=False))
 
 
 def main():
@@ -1504,7 +1684,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "depoekle": lambda: depo_ekle(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

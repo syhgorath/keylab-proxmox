@@ -38,6 +38,9 @@
 | `backup_schedule` | değiştirir | e/h | zamanlanmış yedek açar |
 | `backup_schedule_delete` | değiştirir | e/h | zamanlamayı siler, yedekler durur |
 | `backup_schedule_set` | değiştirir | e/h | zamanlamayı duraklatır ya da sürdürür |
+| `host_update` | değiştirir | sunucu adı yazılır | Proxmox sunucusunun bekleyen paketlerini kurar, yeniden başlatmaz |
+| `host_reboot` | değiştirir | sunucu adı yazılır | konukları kapatır, sunucuyu yeniden başlatır, önceden açık olanları açar |
+| `host_resume` | değiştirir | e/h | yeniden başlatma yarıda kaldıysa önceden açık olanları açar |
 | `delete` | **geri alınamaz** | sunucu adı yazılır | KeyLab'ın açtığı, kapalı VM ya da container'ı diskleriyle siler |
 
 Kurallar, istek biçimleri ve çıktı: [docs/sema.md](docs/sema.md).
