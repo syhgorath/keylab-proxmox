@@ -33,6 +33,8 @@
 | `settings` | değiştirir | e/h | sunucuyla birlikte başlama, container adresi, VM'e takılı ISO |
 | `disk_add` | değiştirir | e/h | yeni, boş disk ekler |
 | `disk_delete` | **geri alınamaz** | sunucu adı yazılır | kapalı konuğun ek diskini siler |
+| `disk_grow` | değiştirir | e/h | ek diski büyütür |
+| `disk_move` | değiştirir | e/h | diski başka depoya taşır |
 | `net_add` | değiştirir | e/h | ağ kartı ekler |
 | `net_set` | değiştirir | e/h | ağ kartının köprüsünü, VLAN'ını, bağlantısını değiştirir |
 | `net_delete` | değiştirir | e/h | ağ kartını siler |

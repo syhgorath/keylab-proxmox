@@ -722,7 +722,7 @@ def ana_disk(tur, c):
 
 
 # VM'in içinde koşan betik ve argümanları yalnız ASCII olmalı: qm, mesajı harf sayısı kadar bayt yazıp keser; VM devamını bekler, istek zaman aşımına düşer.
-VM_NEDEN = {"disk-yok": "disk bulunamadı", "fs-buyumedi": "dosya sistemi büyütülemedi", "disk-gorunmedi": "yeni disk VM'de görünmedi", "disk-dolu": "yeni disk boş değil, biçimlendirilmedi", "fstab-dolu": "bu klasöre zaten bir disk bağlı"}
+VM_NEDEN = {"disk-yok": "disk bulunamadı", "fs-buyumedi": "dosya sistemi büyütülemedi", "boyut-gorunmedi": "VM yeni boyutu görmedi", "disk-gorunmedi": "yeni disk VM'de görünmedi", "disk-dolu": "yeni disk boş değil, biçimlendirilmedi", "fstab-dolu": "bu klasöre zaten bir disk bağlı"}
 
 
 def vm_betik(no, sure, betik, *a):
@@ -862,18 +862,29 @@ def ag_kartlari(c):
     return r
 
 
+def birim_deposu(deger):
+    depo, iki, _ = str(deger).split(",")[0].partition(":")
+    return depo if iki and DEPO.fullmatch(depo) else ""
+
+
+def acilis_diski(tur, c):
+    """→ [{name, size (GB), path, store}]; anlaşılamazsa boş"""
+    try:
+        ad, mb = ana_disk(tur, c)
+    except Hata:
+        return []
+    return [{"name": ad, "size": mb // 1024, "path": "", "store": birim_deposu(c[ad])}]
+
+
 def ek_diskler(tur, c):
-    """Açılış diski dışındakiler: [{name, size (GB), path}]"""
+    """Açılış diski dışındakiler: [{name, size (GB), path, store}]"""
     r = []
     for k in sorted(c):
         m = re.search(r"(?:^|,)size=([0-9]+)([MGT])", str(c[k]))
         if m and re.fullmatch(r"mp[0-9]+" if tur == "ct" else r"(?:scsi|virtio|sata|ide)[0-9]+", k) and "media=cdrom" not in str(c[k]):
-            r.append({"name": k, "size": int(m.group(1)) * {"M": 1, "G": 1024, "T": 1024 ** 2}[m.group(2)] // 1024, "path": temiz(net_ayir(c[k]).get("mp", ""))})
-    try:
-        ana = ana_disk(tur, c)[0]
-    except Hata:
-        ana = ""
-    return [d for d in r if d["name"] != ana]
+            r.append({"name": k, "size": int(m.group(1)) * {"M": 1, "G": 1024, "T": 1024 ** 2}[m.group(2)] // 1024, "path": temiz(net_ayir(c[k]).get("mp", "")), "store": birim_deposu(c[k])})
+    ana = [d["name"] for d in acilis_diski(tur, c)]
+    return [d for d in r if d["name"] not in ana]
 
 
 def hazir_mi(tur, no, m, c):
@@ -1040,6 +1051,90 @@ def disk_ekle(i):
     print("%s: %s GB disk eklendi (%s).%s" % (kim, boy.group(1), ad, " %s klasöründe." % yol if yol else " VM'in içinde boş bir disk olarak görünür; biçimlendirip bağlamak size kalmış."))
 
 
+def oz_disk(tur, no, c, kim, ad):
+    """→ diskin birimi (depo:ad); başkasının diski ya da snapshot'ta geçen disk değilse"""
+    birim = str(c[ad]).split(",")[0]
+    if not re.search(r"[:/](?:vm|subvol)-%s-" % no, birim):
+        raise Hata("%s: %s bu konuğun kendi diski değil, dokunulmadı." % (kim, ad))
+    parcalar = re.split(r"^\[", ayar_dosyasi(tur, no), flags=re.M)[1:]
+    gecen = next((x.split("]")[0] for x in parcalar if re.search(r"[:\s]%s(?:,|\s|$)" % re.escape(birim), x)), "")
+    if gecen:
+        raise Hata("%s: %s snapshot'ı bu diski kullanıyor; önce onu silin." % (kim, temiz(gecen)[:40]))
+    return birim
+
+
+# sh -c EKBUYUT sh <seri no> <yeni GB>: bölümsüz ek diskin dosya sistemini, VM yeni boyutu görünce büyütür
+EKBUYUT = r"""set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+ad=
+for s in /sys/block/sd*/device/vpd_pg80; do
+  if grep -aqs "$1" "$s"; then ad=${s%/device/vpd_pg80}; ad=${ad##*/}; fi
+done
+[ -n "$ad" ] || { echo disk-yok >&2; exit 1; }
+i=0
+while [ "$(cat "/sys/block/$ad/size")" -lt $(($2 * 2097152)) ]; do
+  i=$((i + 1)); [ "$i" -le 15 ] || { echo boyut-gorunmedi >&2; exit 1; }
+  echo 1 > "/sys/block/$ad/device/rescan"; sleep 1
+done
+resize2fs "/dev/$ad" >/dev/null 2>&1 || { echo fs-buyumedi >&2; exit 1; }
+"""
+
+
+def disk_buyut(i):
+    """`disk=scsi1 gb=5 yeni=10`: ek diski büyütür. KeyLab'ın bağladığı diskte dosya sistemi de büyür; yalnız o adım kaldıysa yeni = gb ile yinelenir."""
+    tur, no, m = konuk(i)
+    c, v, kim = api_ayar(tur, no), secenek(i, "disk", "gb", "yeni"), "%s (%s)" % (m.get("name"), no)
+    hazir_mi(tur, no, m, c)
+    d = next((d for d in ek_diskler(tur, c) if d["name"] == v.get("disk")), None)
+    if not d or str(d["size"]) != v.get("gb"):
+        raise Hata("%s: bu disk bulunamadı ya da değişmiş. Listeyi yeniden okuyun." % kim)
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", v.get("yeni", "")):
+        raise Hata("Disk boyutu anlaşılamadı.")
+    ad, yeni = d["name"], int(v["yeni"])
+    yer = disk_klasorleri(no, c).get(ad, "") if tur == "vm" and bizim(tur, m) and m.get("status") == "running" and yanit(no) else ""
+    if yeni < d["size"] or (yeni == d["size"] and not yer):
+        raise Hata("Disk yalnız büyütülebilir; şimdi %d GB." % d["size"])
+    if yeni > d["size"]:
+        rc, _, err = kos(KOMUT[tur][1], "resize", no, ad, "%dG" % yeni, sure=3600)
+        if rc:
+            raise Hata("%s: disk büyütülemedi: %s" % (kim, sebep(err)))
+    if yer:
+        hata = vm_betik(no, 300, EKBUYUT, re.search(r"serial=(keylab[0-9a-f]{12})", str(c[ad])).group(1), str(yeni))
+        if hata:
+            raise Yarim("%s: disk (%s) %d GB oldu ama %s büyümedi: %s. VM'i yeniden başlatıp aynı boyutla yeniden deneyin." % (kim, ad, yeni, temiz(yer), hata))
+    print("%s: %s %d GB oldu.%s" % (kim, ad, yeni, " %s büyüdü." % temiz(yer) if yer else " VM'in içindeki dosya sistemi kendiliğinden büyümez." if tur == "vm" else ""))
+
+
+def disk_tasi(i):
+    """`disk=scsi0 gb=80` + depo: konuğun diskini (açılış diski de olur) başka depoya taşır. VM açıkken de taşınır."""
+    tur, no, m = konuk(i)
+    c, v, depo, kim = api_ayar(tur, no), secenek(i, "disk", "gb"), str(i.get("depo", "")), "%s (%s)" % (m.get("name"), no)
+    hazir_mi(tur, no, m, c)
+    d = next((d for d in ek_diskler(tur, c) + acilis_diski(tur, c) if d["name"] == v.get("disk")), None)
+    if not d or str(d["size"]) != v.get("gb"):
+        raise Hata("%s: bu disk bulunamadı ya da değişmiş. Listeyi yeniden okuyun." % kim)
+    ad = d["name"]
+    if depo == d["store"]:
+        raise Hata("%s: disk zaten bu depoda." % kim)
+    if {"vm": "images", "ct": "rootdir"}[tur] not in depolar().get(depo, ([],))[0]:
+        raise Hata("Depo etkin değil ya da %s diski tutmuyor: %s" % (tur.upper(), temiz(depo)))
+    if tur == "ct" and m.get("status") != "stopped":
+        raise Hata("%s açık. Önce kapatın." % kim)
+    birim = oz_disk(tur, no, c, kim, ad)
+    if tur == "vm":
+        klasor = any(s.get("storage") == depo and s.get("type") in ("dir", "nfs", "cifs") for s in api("/nodes/%s/storage" % dugum()))
+        rc, _, err = kos("qm", "disk", "move", no, ad, depo, "--delete", "1", *(["--format", "qcow2"] if klasor else []), sure=UZUN)     # dosya deposunda snapshot yalnız qcow2 ile alınır
+    else:
+        rc, _, err = kos("pct", "move-volume", no, ad, depo, "--delete", "1", sure=UZUN)
+    yc = api_ayar(tur, no)
+    if str(yc.get(ad, "")).split(":")[0] != depo:
+        raise Hata("%s: disk taşınamadı, eski yerinde duruyor: %s" % (kim, sebep(err)))
+    print("%s: %s %s deposuna taşındı." % (kim, ad, depo))
+    kalan = next((k for k, x in yc.items() if str(x).split(",")[0] == birim), "")
+    if rc or kalan:
+        print("UYARI: eski kopya silinemedi%s: %s deposunda yer tutuyor." % (" (%s)" % kalan if kalan else "", d["store"]))
+
+
 def disk_sil(i):
     """`disk=scsi1 gb=500`: kapalı konuğun ek diskini içindekilerle siler. Boyut, liste okunduktan sonra yerine başka disk gelmediğini gösterir."""
     tur, no, m = konuk(i)
@@ -1055,13 +1150,7 @@ def disk_sil(i):
         raise Hata("%s: bu disk bulunamadı ya da değişmiş. Listeyi yeniden okuyun." % kim)
     if m.get("status") != "stopped":
         raise Hata("%s açık. Önce kapatın." % kim)
-    birim = str(c[ad]).split(",")[0]
-    if not re.search(r"[:/](?:vm|subvol)-%s-" % no, birim):
-        raise Hata("%s: %s bu konuğun kendi diski değil, silinmedi." % (kim, ad))
-    parcalar = re.split(r"^\[", ayar_dosyasi(tur, no), flags=re.M)[1:]
-    gecen = next((x.split("]")[0] for x in parcalar if re.search(r"[:\s]%s(?:,|\s|$)" % re.escape(birim), x)), "")
-    if gecen:
-        raise Hata("%s: %s snapshot'ı bu diski kullanıyor; önce onu silin." % (kim, temiz(gecen)[:40]))
+    birim = oz_disk(tur, no, c, kim, ad)
     if tur == "vm":
         rc, _, err = kos("qm", "unlink", no, "--idlist", ad, "--force", "1", sure=3600)
     else:                                                                           # pct önce ayırır, disk unusedN olur
@@ -2277,7 +2366,7 @@ def oku():
              "memoryUsed": tam(m.get("mem")) // 1024 ** 2 if acik else 0, "disk": tam(m.get("maxdisk")) // GB, "uptime": tam(m.get("uptime")), "user": "", "ip": "", "key": "", "hostKey": "", "checks": [], "snapshots": snapshotlar(tur, no), "pending": bekleyen(tur, no), "unused": 0}
         d = ayar_oku(tur, no)
         ag = net_ayir(d.get("net0", "")) if tur == "ct" else {}
-        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d), "nets": ag_kartlari(d)})
+        g.update({"onboot": d.get("onboot") == "1", "net": temiz(ag.get("ip", "")), "gateway": temiz(ag.get("gw", "")), "bridge": temiz(ag.get("bridge", "")), "cd": next((temiz(b) for _, b in cd_surucu(d) if b != "none"), "") if tur == "vm" else "", "disks": ek_diskler(tur, d), "root": (acilis_diski(tur, d) or [None])[0], "nets": ag_kartlari(d)})
         if g["mine"]:
             c = ayar(tur, no)
             cevap = acik and (tur == "ct" or yanit(no))
@@ -2309,7 +2398,7 @@ def main():
     isler = {"oku": lambda: oku(), "denetle": lambda: ozet_yaz(denetle(i)), "kur": lambda: kur(i), "ctdenetle": lambda: ct_ozet(ct_denetle(i)), "ctkur": lambda: ct_kur(i), "bitir": lambda: bitir(i), "isoindir": lambda: iso_indir(i), "isosil": lambda: iso_sil(i), "guc": lambda: guc(i), "boyut": lambda: boyut(i), "sil": lambda: sil(i),
              **{k: lambda: snapshot(i) for k in ("al", "don", "snapsil")},
              "yedekal": lambda: yedek_al(i), "yedekac": lambda: yedek_ac(i), "yedekyaz": lambda: yedek_yaz(i), "yedeksil": lambda: yedek_sil(i),
-             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "depoyoket": lambda: depo_yok_et(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "diskdegistir": lambda: disk_degistir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
+             "ayarla": lambda: ayarla(i), "diskekle": lambda: disk_ekle(i), "kopyala": lambda: kopyala(i), "disksil": lambda: disk_sil(i), "diskbuyut": lambda: disk_buyut(i), "disktasi": lambda: disk_tasi(i), "kartekle": lambda: kart_ekle(i), "kartayarla": lambda: kart_ayarla(i), "kartsil": lambda: kart_sil(i), "depoekle": lambda: depo_ekle(i), "depodenetle": lambda: print("Parola sorulacak: %s (%s)." % depo_denetle(i, True)[:2]), "depoeklesmb": lambda: depo_ekle(i, True), "depoayarla": lambda: depo_ayarla(i), "depokaldir": lambda: depo_kaldir(i), "depoyoket": lambda: depo_yok_et(i), "diskhazirla": lambda: disk_hazirla(i), "disksifirla": lambda: disk_sifirla(i), "diskdegistir": lambda: disk_degistir(i), "zamanekle": lambda: zaman_ekle(i), "zamansil": lambda: zaman_sil(i), "zamanac": lambda: zaman_ac(i), "yedekkoru": lambda: yedek_koru(i), "sunucuguncelle": lambda: sunucu_guncelle(i), "sunucukapat": lambda: sunucu_kapat(i), "sunucuac": lambda: sunucu_ac(i)}
     if not os.path.isdir(KOK + "/etc/pve"):
         raise Hata("Bu sunucu Proxmox değil (/etc/pve yok).")
     if i.get("is") not in isler:

@@ -163,6 +163,12 @@ if me == "qmrestore" or a[0] == "restore":
     if n in k and "--force" not in a: ol("dolu")
     k[n] = {**k.get(n, {"name": s["yedekadi"], **s.get("yedekkonuk", {})}), "status": "stopped", "kaynak": y}; bit()
 if me in ("qm", "pct") and a[0] == "resize": bit()
+if a[:2] == ["disk", "move"] or a[0] == "move-volume":
+    a = a[1:] if a[0] == "disk" else a; k = (V if me == "qm" else C)[a[1]]
+    if s.get("tasinmaz"): ol("no space left on device")
+    eski = k[a[2]].split(",")[0]; k[a[2]] = k[a[2]].replace(eski, a[3] + ":vm-%s-disk-9" % a[1])
+    if s.get("eskikalir"): k["unused0"] = eski
+    bit()
 if me == "pveam": bit()
 if me == "pct" and a[0] == "create":
     C[a[1]] = {"status": "stopped", "kaynak": a[2], **{a[i][2:]: a[i + 1] for i in range(3, len(a), 2)}}; C[a[1]]["name"] = C[a[1]]["hostname"]; bit()
@@ -196,6 +202,7 @@ if me == "qm":
         if not " ".join(a).isascii(): ol("VM " + n + " qga command 'guest-exec' failed - got timeout")   # gerçek Proxmox harf sayısı kadar bayt yazar: mesajın sonu kesilir
         if k == "/bin/sh" and any("machine-id" in x for x in a): open(b + "/betik", "w").write(V[n].get("net0", "") + " | " + " ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("kimlikrc", 0), "exited": 1, "err-data": "kotu"})
         if k == "/bin/sh" and any("mkfs" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("baglarc", 0), "exited": 1, "err-data": s.get("baglaerr", "x\ndisk-dolu\n")})
+        if k == "/bin/sh" and any("boyut-gorunmedi" in x for x in a): open(b + "/betik", "w").write(" ".join(a[a.index("sh") + 1:])); bit({"exitcode": s.get("ekrc", 0), "exited": 1, "err-data": "fs-buyumedi\n"})
         if k == "/bin/sh" and any("by-uuid" in x for x in a): open(b + "/fstab", "w").write(a[-1]); bit({"exitcode": s.get("fstabrc", 0), "exited": 1, "err-data": "fstab-dolu\n"})
         if k == "/bin/sh" and any("findmnt -nro" in x for x in a): bit({"exitcode": 0, "exited": 1, "out-data": s.get("nerede", "")})
         if k == "/bin/sh" and any("pci/rescan" in x for x in a): bit({"exitcode": 0, "exited": 1})
@@ -273,7 +280,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|zpool replace|pvesm free|pvesh delete|pvesh set|pvesm (add|set|remove)|umount|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|zpool replace|pvesm free|pvesh delete|pvesh set|pvesm (add|set|remove)|umount|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize|disk|move-volume))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -741,8 +748,8 @@ with tempfile.TemporaryDirectory() as tmp:
         setup(rrd=[{"time": 1800 * 50, "cpu": 0.5, "mem": 1, "maxmem": 4}, {"time": 1800 * 50 - 60, "cpu": 0.3, "mem": 1, "maxmem": 4}, {"time": 1800 * 49, "memused": 3, "memtotal": 4}, {"time": 1800 * 47}, {"time": 1, "cpu": 1}])
         o = json.loads(run("oku")[1])
         v, c = o["guests"]
-        check("VM ayarları", (True, "local:iso/debian-13.iso", [{"name": "scsi1", "size": 500, "path": ""}], ""), (v["onboot"], v["cd"], v["disks"], v["net"]))
-        check("container ayarları", (False, "192.0.2.60/24", "192.0.2.1", "vmbr0", [{"name": "mp0", "size": 20, "path": "/mnt/veri"}], ""), (c["onboot"], c["net"], c["gateway"], c["bridge"], c["disks"], c["cd"]))
+        check("VM ayarları", (True, "local:iso/debian-13.iso", [{"name": "scsi1", "size": 500, "path": "", "store": "local-lvm"}], ""), (v["onboot"], v["cd"], v["disks"], v["net"]))
+        check("container ayarları", (False, "192.0.2.60/24", "192.0.2.1", "vmbr0", [{"name": "mp0", "size": 20, "path": "/mnt/veri", "store": "local-lvm"}], ""), (c["onboot"], c["net"], c["gateway"], c["bridge"], c["disks"], c["cd"]))
         check("grafik: 48 dilim, ortalama, boşluk -1", (48, [-1, 40], [75, 25], True, False), (len(o["series"]["cpu"]), o["series"]["cpu"][-2:], o["series"]["memory"][-2:], v["series"] == o["series"], "series" in c))
         check("sorunlu görevin son satırları", [("qmstart", 0), ("vzdump", 15)], [(g["type"], len(g["log"])) for g in o["tasks"]])
         check("görevin kimliği dışarı yazılmaz", False, "UPID" in json.dumps(o))
@@ -832,7 +839,7 @@ with tempfile.TemporaryDirectory() as tmp:
             betik = betik.replace(eski_, yeni_)
         cikti = subprocess.run(["/bin/sh", "-c", betik, "sh", "keylab1", "/yok"], capture_output=True, text=True, timeout=30).stderr.strip()
         check("bağlama betiği kartları yeniden taratıp diski seri numarasından bulur", ("disk-dolu", "-nro NAME /dev/sdb"), (cikti, (y / "lsblk").read_text().strip()))
-        for ad_ in ("NEREDE", "ESKI"):
+        for ad_ in ("NEREDE", "ESKI", "EKBUYUT"):
             check(ad_ + " geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(ad_ + r' = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
         check("bağlama betiği geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(r'BAGLA = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
 
@@ -862,6 +869,57 @@ with tempfile.TemporaryDirectory() as tmp:
         check("benzer adlı disk engel değildir", 0, dene("disksil", **DV)[0])
         diskli_konuk(silinmez=1)
         check("Proxmox silmezse hata", (1, True), (lambda x: (x[0], "scsi1 olarak duruyor" in x[1]))(dene("disksil", **DV)))
+
+        print("-- disk büyütme ve taşıma")
+        check("okuma açılış diskini ve deposunu yazar", [{"name": "scsi0", "size": 80, "path": "", "store": "local-lvm"}], (lambda: (Q101.write_text("boot: order=scsi0\nscsi0: local-lvm:vm-101-disk-0,size=80G\n"), [g["root"] for g in json.loads(run("oku")[1])["guests"] if g["id"] == "101"])[1])())
+        Q101.write_text("x: 1\n")
+        BV, BC = {**ISTEK_VM, "ayar": "disk=scsi1 gb=500 yeni=600"}, {**ISTEK_CT, "ayar": "disk=mp0 gb=20 yeni=30"}
+        for kw, komut_, soz in ((BV, "qm resize 101 scsi1 600G", "kendiliğinden büyümez"), (BC, "pct resize 102 mp0 30G", "mp0 30 GB oldu.")):
+            diskli_konuk()
+            check("ek disk büyür: " + komut_, (0, [komut_], True), (lambda x: (x[0], x[2], soz in x[1]))(dene("diskbuyut", **kw)))
+        for ad, ayar_, aranan in (("küçültme", "disk=scsi1 gb=500 yeni=400", "yalnız büyütülebilir"), ("aynı boyut", "disk=scsi1 gb=500 yeni=500", "yalnız büyütülebilir"), ("açılış diski", "disk=scsi0 gb=80 yeni=90", "bulunamadı"), ("boyutu değişmiş", "disk=scsi1 gb=5 yeni=600", "değişmiş"), ("artı işaretli", "disk=scsi1 gb=500 yeni=+5", "anlaşılamadı")):
+            diskli_konuk()
+            red("disk büyütme: " + ad, "diskbuyut", aranan, **{**BV, "ayar": ayar_})
+        BK = {"konuk": "vm 105 web1", "ayar": "disk=scsi1 gb=20 yeni=40"}
+        KEND = {**ACIK, "boot": "order=scsi0", "scsi0": "local-lvm:vm-105-disk-0,size=80G", "scsi1": "local-lvm:vm-105-disk-5,serial=keylab0123456789ab,size=20G"}
+        kurulu(None, KEND, nerede="keylab0123456789ab /mnt/veri\n")
+        rc, ekran, c = dene("diskbuyut", **BK)
+        check("KeyLab'ın bağladığı disk klasörüyle büyür", (0, ["qm resize 105 scsi1 40G"], "keylab0123456789ab 40", True), (rc, c, (b / "betik").read_text(), "/mnt/veri büyüdü" in ekran))
+        kurulu(None, KEND, nerede="keylab0123456789ab /mnt/veri\n", ekrc=1)
+        check("klasör büyümezse yarım kalır", (3, True), (lambda x: (x[0], "aynı boyutla yeniden" in x[1]))(dene("diskbuyut", **BK)))
+        kurulu(None, KEND, nerede="keylab0123456789ab /mnt/veri\n")
+        check("aynı boyutla yalnız klasör büyür", (0, [], "keylab0123456789ab 20"), (lambda x: (x[0], x[2], (b / "betik").read_text()))(dene("diskbuyut", **{**BK, "ayar": "disk=scsi1 gb=20 yeni=20"})))
+        y = b / "buyume"
+        (y / "bin").mkdir(parents=True)
+        for d, seri_, boy_ in (("sda", b"\0\x80\0\7keylab2", 9 * 2097152), ("sdb", b"\0\x80\0\7keylab1", 5 * 2097152)):
+            (y / "block" / d / "device").mkdir(parents=True)
+            (y / "block" / d / "device/vpd_pg80").write_bytes(seri_)
+            (y / "block" / d / "size").write_text("%d\n" % boy_)
+        (y / "bin/sleep").write_text("#!/bin/sh\n[ ! -s '%s/block/sdb/device/rescan' ] || echo %d > '%s/block/sdb/size'\n" % (y, 10 * 2097152, y))
+        (y / "bin/resize2fs").write_text("#!/bin/sh\necho \"$@\" > '%s/fs'\n" % y)
+        for p in (y / "bin").iterdir():
+            p.chmod(0o755)
+        betik = re.search(r'EKBUYUT = r"""(.*?)"""', SCRIPT, re.S).group(1).replace("PATH=", "PATH=%s/bin:" % y).replace("/sys/block", str(y / "block"))
+        o = subprocess.run(["/bin/sh", "-c", betik, "sh", "keylab1", "10"], capture_output=True, text=True, timeout=30)
+        check("büyütme betiği doğru diski yeni boyut görününce büyütür", (0, "/dev/sdb", False), (o.returncode, (y / "fs").read_text().strip(), (y / "block/sda/device/rescan").exists()))
+
+        depolu = [{"storage": "local-lvm", "type": "lvmthin", "active": 1, "content": "images,rootdir", "avail": 9 * GIB}, {"storage": "hizli", "type": "zfspool", "active": 1, "content": "images,rootdir", "avail": GIB}, {"storage": "nas", "type": "nfs", "active": 1, "content": "images", "avail": GIB}]
+        TV, TC = {**ISTEK_VM, "ayar": "disk=scsi1 gb=500", "depo": "hizli"}, {**ISTEK_CT, "ayar": "disk=mp0 gb=20", "depo": "hizli"}
+        for kw, vm_, komut_ in ((TV, {"status": "running"}, "qm disk move 101 scsi1 hizli --delete 1"), ({**TV, "ayar": "disk=scsi0 gb=80", "depo": "nas"}, None, "qm disk move 101 scsi0 nas --delete 1 --format qcow2"), (TC, None, "pct move-volume 102 mp0 hizli --delete 1"), ({**TC, "ayar": "disk=rootfs gb=8"}, None, "pct move-volume 102 rootfs hizli --delete 1")):
+            diskli_konuk(vm=vm_, depo=depolu)
+            check("disk taşınır: " + komut_, (0, [komut_], False), (lambda x: (x[0], x[2], "UYARI" in x[1]))(dene("disktasi", **kw)))
+        for ad, kur, kw, aranan in (("aynı depo", {}, {**TV, "depo": "local-lvm"}, "zaten bu depoda"), ("olmayan depo", {}, {**TV, "depo": "yok"}, "Depo etkin değil"), ("container tutmayan depo", {}, {**TC, "depo": "nas"}, "CT diski tutmuyor"), ("açık container", {"ct": {"status": "running"}}, TC, "Önce kapatın"),
+                                    ("boyutu değişmiş", {}, {**TV, "ayar": "disk=scsi1 gb=5"}, "değişmiş"), ("CD sürücüsü", {"vm": {"ide2": "local:iso/x.iso,media=cdrom,size=4G"}}, {**TV, "ayar": "disk=ide2 gb=4"}, "bulunamadı"), ("başkasının diski", {"vm": {"scsi1": "local-lvm:vm-1010-disk-1,size=500G"}}, TV, "kendi diski değil")):
+            diskli_konuk(depo=depolu, **kur)
+            red("disk taşıma: " + ad, "disktasi", aranan, **kw)
+        Q101.write_text("x: 1\n\n[ilk]\nscsi1: local-lvm:vm-101-disk-1,size=500G\n")
+        diskli_konuk(depo=depolu)
+        red("disk taşıma: snapshot'ta geçen disk", "disktasi", "ilk snapshot'ı", **TV)
+        Q101.write_text("x: 1\n")
+        diskli_konuk(depo=depolu, tasinmaz=1)
+        check("taşınamazsa disk yerinde kalır", (1, True), (lambda x: (x[0], "eski yerinde duruyor: no space left" in x[1]))(dene("disktasi", **TV)))
+        diskli_konuk(depo=depolu, eskikalir=1)
+        check("eski kopya kalırsa uyarır", (0, True), (lambda x: (x[0], "silinemedi (unused0): local-lvm deposunda" in x[1]))(dene("disktasi", **TV)))
 
         print("-- ağ kartları")
         MAC, MAC2 = "BC:24:11:AA:00:01", "BC:24:11:00:00:01"
@@ -1365,10 +1423,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
         for k in ("sdb", "sdc"):
             (b / "dev" / k).touch()
-        degis(zdurum="  pool: ayna\n state: DEGRADED\n\t  /dev/sdx1  FAULTED  0  0  0\n", zfs="zhavuz\n", zpool="zhavuz\t9G\n\t/dev/sdb\t9G\n", diskdolu=True, ayarlar=[*state()["ayarlar"], {"storage": "zhavuz", "type": "zfspool", "pool": "zhavuz"}], depo=[*state()["depo"], {"storage": "zhavuz", "type": "zfspool", "active": 1, "content": "images"}])
+        degis(zdurum="  pool: ayna\n state: DEGRADED\n\t  /dev/sdx1  FAULTED  0  0  0\n", zfs="zhavuz\n", zpool="zhavuz\t9G\n\t/dev/sdb\t9G\n", diskdolu=True, ayarlar=[*state()["ayarlar"], {"storage": "zhavuz", "type": "zfspool", "pool": "zhavuz"}], depo=[*state()["depo"], {"storage": "zhavuz", "type": "zfspool", "active": 1, "content": "images"}, {"storage": "hizli", "type": "lvmthin", "active": 1, "content": "images"}])
+        degis(vm={**state()["vm"], "101": {**state()["vm"]["101"], "scsi1": "local-lvm:vm-101-disk-1,size=5G"}})
         kimlik = lambda d, seri, model, gb, used: hashlib.sha256(f"|/dev/{d}|{seri}||{model}|{gb * GIB}|{used}".encode()).hexdigest()[:16]  # noqa: E731
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
+                               ("disk-buyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "disk=scsi1 gb=5 yeni=6"}, "proxmox.disk_grow konuk=3"), ("disk-tasi.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "disk=scsi1 gb=5", "proxmox_store": "hizli"}, "proxmox.disk_move konuk=3"),
                                ("depo-yok-et.yml", {"proxmox_setting": "ad=zhavuz yedek=0"}, "proxmox.storage_destroy konuk=3"), ("disk-degistir.yml", {"proxmox_setting": "havuz=ayna eski=9002 disk=/dev/sdb kimlik=%s" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.pool_disk_replace konuk=3"), ("disk-hazirla.yml", {"proxmox_setting": "disk=/dev/sdb kimlik=%s tur=zfs ad=disk1" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.host_disk_init konuk=3"), ("disk-sifirla.yml", {"proxmox_setting": "disk=/dev/sdc kimlik=%s" % kimlik("sdc", "S3", "ESKI", 100, "ntfs")}, "proxmox.host_disk_wipe konuk=3"),
                                ("ag-ekle.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "ag=vmbr0"}, "proxmox.net_add konuk=3"), ("ag-ayarla.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01 bagli=0"}, "proxmox.net_set konuk=3"), ("ag-sil.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01"}, "proxmox.net_delete konuk=3"), ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
