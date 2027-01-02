@@ -72,9 +72,9 @@ if me == "pvesh" and a[0] == "set" and a[1].endswith("/wipedisk"):
     if s.get("silinmezdisk"): print("TASK ERROR: wipe failed"); bit()
     next(d for d in s["diskler"] if d["devpath"] == a[3]).pop("used"); bit("UPID:x")
 if me == "pvesh" and a[0] == "create" and "/disks/" in a[1]:
-    ad, d = a[3], next(d for d in s["diskler"] if d["devpath"] == a[5]); h = s.get("hazirlanmaz")
+    ad, k2 = a[3], [d for d in s["diskler"] if d["devpath"] in a[5].split(",")]; h = s.get("hazirlanmaz")
     k = {"storage": ad, "type": "dir", "content": "images"}
-    if h != "once": d["used"] = "ext4"
+    if h != "once": k2[-1]["used"] = "ext4"
     s["ayarlar"].append({**k, **({"disable": 1} if h else {})}); s["depo"].append({**k, "active": 0 if h else 1, "avail": 1, "total": 1})
     if h: sys.stderr.write("mke2fs 1.47\n"); print("TASK ERROR: mkfs failed"); bit()
     bit("UPID:x")
@@ -950,7 +950,28 @@ with tempfile.TemporaryDirectory() as tmp:
         setup(hazirlanmaz="once")
         check("hazırlama başlamadan düşerse disk boş kalır, ayrılan ad silinir", (1, True, True), (lambda x: (x[0], "mkfs failed" in x[2], degistirdi()[-1] == "pvesm remove disk1"))(run("diskhazirla", ayar=H)))
         setup(hazirlanmaz="yarida")
-        check("hazırlama yarıda kalırsa söylenir", (3, True, True), (lambda x: (x[0], "mkfs failed. Disk artık boş değil" in x[2], degistirdi()[-1] == "pvesm remove disk1"))(run("diskhazirla", ayar=H)))
+        check("hazırlama yarıda kalırsa söylenir", (3, True, True), (lambda x: (x[0], "mkfs failed. Disk artık boş değil (/dev/sdb)" in x[2], degistirdi()[-1] == "pvesm remove disk1"))(run("diskhazirla", ayar=H)))
+        def iki(boyut=931 * GIB, **x):                                                # sdc boş ikinci disk olur
+            setup()
+            g = state()["diskler"]
+            g[2] = {"devpath": "/dev/sdc", "model": "YENI", "serial": "S9", "size": boyut, "type": "hdd", **x}
+            degis(diskler=g)
+            k = oku_()
+            (b / "cagri").write_text("")
+            return "disk=/dev/sdb kimlik=%s disk2=/dev/sdc kimlik2=%s tur=zfs ad=ayna" % (k["/dev/sdb"]["id"], k["/dev/sdc"]["id"])
+        for ad_, fark in (("eş", 0), ("16 MB farklı", 16 * 1024 ** 2)):
+            A = iki(931 * GIB + fark)
+            check("ZFS aynası: " + ad_, (0, ["pvesh create /nodes/pve/disks/zfs --name ayna --devices /dev/sdb,/dev/sdc --raidlevel mirror --add_storage 1"], True), (lambda x: (x[0], degistirdi(), "/dev/sdb ve /dev/sdc, ayna deposu oldu (ZFS aynası" in x[1]) if x[0] == 0 else x)(run("diskhazirla", ayar=A)))
+        for ad_, kw, degisim, aranan in (("farklı boyut", {"boyut": 931 * GIB + 16 * 1024 ** 2 + 1}, None, "aynı boyutta"), ("dolu ikinci disk", {"used": "ntfs"}, None, "/dev/sdc boş değil"), ("aynı seri no", {"serial": "S2"}, None, "iki ayrı disk"), ("ZFS dışı tür", {}, ("tur=zfs", "tur=ext4"), "yalnız ZFS"),
+                                         ("ikinci kimlik yanlış", {}, ("kimlik2=", "kimlik2=0"), "değişmiş"), ("ikinci disk kimliksiz", {}, (" kimlik2=", " x="), "anlaşılamadı")):
+            A = iki(**kw)
+            red("ayna: " + ad_, "diskhazirla", aranan, ayar=A.replace(*degisim) if degisim else A)
+        A = iki().split()
+        red("ayna: disk kendisiyle", "diskhazirla", "iki ayrı disk", ayar=" ".join([*A[:2], A[0].replace("disk=", "disk2="), A[1].replace("kimlik=", "kimlik2="), *A[4:]]))
+        red("ayna: yalnız ikinci yol", "diskhazirla", "değişmiş", ayar=" ".join([*A[:3], *A[4:]]))
+        A = iki()
+        degis(hazirlanmaz="yarida")
+        check("ayna yarıda kalırsa dolan disk yazılır", (3, True), (lambda x: (x[0], "boş değil (/dev/sdc)" in x[2]))(run("diskhazirla", ayar=A)))
         setup(silinmezdisk=True)
         check("Proxmox 0 dönse de silinmeyen disk hatadır", (3, True), (lambda x: (x[0], "wipe failed" in x[2]))(run("disksifirla", ayar=Z)))
         (b / "mnt/pve/dolu/x").mkdir(parents=True, exist_ok=True)
