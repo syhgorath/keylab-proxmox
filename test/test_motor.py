@@ -803,18 +803,23 @@ with tempfile.TemporaryDirectory() as tmp:
         check("yarım kalan disk yeniden kullanılır", (0, [], "keylab0123456789ab /mnt/veri", True), (lambda x: (x[0], x[2], (b / "betik").read_text(), "önceki denemeden kalan" in x[1]))(bagla({}, KALAN)))
         check("boyutu başka olan kullanılmaz", (0, True), (lambda x: (x[0], len(x[2]) == 1 and x[2][0].startswith("qm set 105 --scsi2 ")))(bagla({}, {"scsi1": KALAN["scsi1"].replace("20G", "200G")})))
         check("dolu olan atlanır, yeni disk eklenir", (3, True), (lambda x: (x[0], len(x[2]) == 1 and x[2][0].startswith("qm set 105 --scsi2 ")))(bagla({}, KALAN, baglarc=1)))
-        check("yarım kalan yine görünmezse ikincisi eklenmez", (3, [], True), (lambda x: (x[0], x[2], "(scsi1)" in x[1] and "görünmedi" in x[1]))(bagla({}, KALAN, baglarc=1, baglaerr="disk-gorunmedi\n")))
+        check("yarım kalan yine görünmezse ikincisi eklenmez", (3, [], True), (lambda x: (x[0], x[2], "(scsi1)" in x[1] and "görünmedi (görünenler: sda sr0)" in x[1]))(bagla({}, KALAN, baglarc=1, baglaerr="disk-gorunmedi: sda sr0\n")))
         # betik gerçekten koşar: disk ancak kartlar yeniden taranınca görünür
         y = b / "tarama"
         (y / "bin").mkdir(parents=True)
-        (y / "bin/sleep").write_text("#!/bin/sh\n[ ! -s '%s/rescan' ] || : > '%s/x_keylab1'\n" % (y, y))
-        (y / "bin/lsblk").write_text("#!/bin/sh\nexit 1\n")
+        (y / "bin/sleep").write_text("#!/bin/sh\n[ ! -s '%s/rescan' ] || printf '\\000\\200\\000\\007keylab1' > '%s/block/sdb/device/vpd_pg80'\n" % (y, y))
+        for d, icerik in (("sda", b"\0\x80\0\7keylab2"), ("sdb", None)):
+            (y / "block" / d / "device").mkdir(parents=True)
+            if icerik:
+                (y / "block" / d / "device/vpd_pg80").write_bytes(icerik)
+        (y / "bin/lsblk").write_text("#!/bin/sh\necho \"$@\" >> '%s/lsblk'\nexit 1\n" % y)
         for p in (y / "bin").iterdir():
             p.chmod(0o755)
         betik = re.search(r'BAGLA = r"""(.*?)"""', SCRIPT, re.S).group(1)
-        for eski_, yeni_ in (("PATH=", "PATH=%s/bin:" % y), ("/dev/disk/by-id", str(y)), ("/sys/bus/pci/rescan", str(y / "rescan")), ("! -b", "! -e")):
+        for eski_, yeni_ in (("PATH=", "PATH=%s/bin:" % y), ("/sys/block", str(y / "block")), ("/sys/bus/pci/rescan", str(y / "rescan")), ("! -b", "! -n")):
             betik = betik.replace(eski_, yeni_)
-        check("bağlama betiği kartları yeniden taratıp diski bulur", "disk-dolu", subprocess.run(["/bin/sh", "-c", betik, "sh", "keylab1", "/yok"], capture_output=True, text=True, timeout=30).stderr.strip())
+        cikti = subprocess.run(["/bin/sh", "-c", betik, "sh", "keylab1", "/yok"], capture_output=True, text=True, timeout=30).stderr.strip()
+        check("bağlama betiği kartları yeniden taratıp diski seri numarasından bulur", ("disk-dolu", "-nro NAME /dev/sdb"), (cikti, (y / "lsblk").read_text().strip()))
         check("bağlama betiği geçerli sh", 0, subprocess.run(["/bin/sh", "-n"], input=re.search(r'BAGLA = r"""(.*?)"""', SCRIPT, re.S).group(1), text=True).returncode)
 
         print("-- ek disk silme")

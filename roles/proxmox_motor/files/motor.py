@@ -735,6 +735,9 @@ def vm_betik(no, sure, betik, *a):
     if j.get("exitcode") == 0:
         return ""
     neden = temiz(sebep(str(j.get("err-data") or "")))
+    kod, _, gorunen = neden.partition(": ")
+    if kod.rstrip(":") == "disk-gorunmedi":
+        return "%s (görünenler: %s)" % (VM_NEDEN["disk-gorunmedi"], gorunen or "yok")
     return VM_NEDEN.get(neden, neden)
 
 
@@ -944,13 +947,16 @@ def ayarla(i):
 # VM'in içinde koşar: $1 yeni diskin seri numarası, $2 klasör. Diski yalnız seri numarasından bulur, boş değilse dokunmaz.
 # Proxmox, q35 Linux VM'inde ACPI ile canlı takmayı kapatır: takılan kart, içeride yeniden taranana kadar görünmeyebilir.
 TARA = "echo 1 > /sys/bus/pci/rescan"
+# Disk seri numarasıyla SCSI 0x80 sayfasından bulunur: /dev/disk/by-id adında Proxmox'un verdiği drive-scsiN yazar, seri numarası geçmez.
 BAGLA = r"""set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 disk=; i=0
 while :; do
-  for l in /dev/disk/by-id/*_"$1"; do [ ! -b "$l" ] || disk=$(readlink -f "$l"); done
+  for s in /sys/block/sd*/device/vpd_pg80; do
+    if grep -aqs "$1" "$s"; then d=${s%/device/vpd_pg80}; d=/dev/${d##*/}; [ ! -b "$d" ] || disk=$d; fi
+  done
   [ -z "$disk" ] || break
-  i=$((i + 1)); [ "$i" -le 30 ] || { echo disk-gorunmedi >&2; exit 1; }
+  i=$((i + 1)); [ "$i" -le 30 ] || { echo "disk-gorunmedi:" $(lsblk -dnro NAME) >&2; exit 1; }
   [ "$i" -le 2 ] || echo 1 2>/dev/null > /sys/bus/pci/rescan || true
   sleep 1
 done
