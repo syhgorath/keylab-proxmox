@@ -1265,7 +1265,8 @@ def depo_kaldir(i):
 
 
 DISK = re.compile(r"/dev/(?:(?:[hsv]|xv)d[a-z]+|nvme[0-9]+n[0-9]+)")
-DISK_TUR = {"ext4": ("directory", "--device", "--filesystem", "ext4"), "lvmthin": ("lvmthin", "--device"), "zfs": ("zfs", "--devices", "--raidlevel", "single")}
+DISK_TUR = {"ext4": ("directory", "--device", "--filesystem", "ext4"), "lvmthin": ("lvmthin", "--device"), "zfs": ("zfs", "--devices", "--raidlevel")}
+ZFS_PAY = 16 * 1024 ** 2                                                             # zpool, boyutu bundan çok farklı diskleri aynalamaz
 
 
 def aygit(yol):
@@ -1420,7 +1421,7 @@ def sunucu_diskleri(saglik=True):
         if not DISK.fullmatch(yol):
             continue
         r.append({"path": yol, "id": hashlib.sha256("|".join([acilis, yol, *(str(d.get(k) or "") for k in ("serial", "wwn", "model", "size", "used"))]).encode()).hexdigest()[:16],
-                  "model": temiz(d.get("model") or "").strip(), "serial": temiz(d.get("serial") or "").strip(), "kind": temiz(d.get("type") or ""), "size": tam(d.get("size")) // GB, "health": temiz(d.get("health") or ""),
+                  "model": temiz(d.get("model") or "").strip(), "serial": temiz(d.get("serial") or "").strip(), "kind": temiz(d.get("type") or ""), "size": tam(d.get("size")) // GB, "bytes": tam(d.get("size")), "health": temiz(d.get("health") or ""),
                   "used": temiz(d.get("used") or ""), "where": sorted({temiz(y) for a, y in yerler if diskteki(yol, a)}), "guests": sorted({no for a, no in dogrudan if diskteki(yol, a)}, key=int), "busy": mesgul(yol)})
     return r
 
@@ -1444,13 +1445,22 @@ def disk_bul(v):
 
 
 def disk_hazirla(i):
-    """`disk=/dev/sdb kimlik=… tur=ext4|lvmthin|zfs ad=disk1`: boş diski biçimler, depo olarak ekler. Boş mu diye Proxmox da yeniden bakar."""
-    v = secenek(i, "disk", "kimlik", "tur", "ad")
+    """`disk=/dev/sdb kimlik=… tur=ext4|lvmthin|zfs ad=disk1`: boş diski biçimler, depo olarak ekler; zfs'te `disk2= kimlik2=` ikinci diski ayna yapar. Boş mu diye Proxmox da yeniden bakar."""
+    v = secenek(i, "disk", "kimlik", "tur", "ad", "disk2", "kimlik2")
     d, tur, ad = disk_bul(v), v.get("tur"), v.get("ad", "")
+    ikili = [d] + ([disk_bul({"disk": v.get("disk2"), "kimlik": v.get("kimlik2")})] if {"disk2", "kimlik2"} & set(v) else [])
     if tur not in DISK_TUR:
         raise Hata("Tür ext4, lvmthin ya da zfs olmalı.")
-    if d["used"] or d["busy"]:
-        raise Hata("%s boş değil (%s). Önce sıfırlayın." % (d["path"], d["used"] or "kullanılıyor"))
+    for x in ikili:
+        if x["used"] or x["busy"]:
+            raise Hata("%s boş değil (%s). Önce sıfırlayın." % (x["path"], x["used"] or "kullanılıyor"))
+    if len(ikili) == 2:
+        if tur != "zfs":
+            raise Hata("İkinci disk yalnız ZFS aynasında kullanılır.")
+        if d["path"] == ikili[1]["path"] or (d["serial"] and d["serial"] == ikili[1]["serial"]):
+            raise Hata("Ayna için iki ayrı disk gerekir.")
+        if abs(d["bytes"] - ikili[1]["bytes"]) > ZFS_PAY:
+            raise Hata("Ayna için iki disk aynı boyutta olmalı: %s ve %s farklı." % (d["path"], ikili[1]["path"]))
     yeni_depo_adi(ad)
     if re.match(r"mirror|raidz|draid|spare|log$|snapshot|pvmove", ad) or re.search(r"_(?:[tcv]data|[tcr]meta|[cv]orig|mlog|[mr]image|pmspare)", ad):      # LVM ve ZFS yarı yolda reddeder
         raise Hata("%s adını LVM ya da ZFS kendisi kullanır; başka ad yazın." % ad)
@@ -1459,17 +1469,20 @@ def disk_hazirla(i):
     if tur == "ext4" and os.path.isdir(KOK + "/mnt/pve/" + ad) and os.listdir(KOK + "/mnt/pve/" + ad):
         raise Hata("/mnt/pve/%s klasörü boş değil; başka ad yazın." % ad)
     uc, secim, *ek = DISK_TUR[tur]
-    rc, out, err = kos("pvesh", "create", "/nodes/%s/disks/%s" % (dugum(), uc), "--name", ad, secim, d["path"], *ek, "--add_storage", "1", sure=3600)
+    ek += ["mirror" if len(ikili) == 2 else "single"] if tur == "zfs" else []
+    yollar = [x["path"] for x in ikili]
+    rc, out, err = kos("pvesh", "create", "/nodes/%s/disks/%s" % (dugum(), uc), "--name", ad, secim, ",".join(yollar), *ek, "--add_storage", "1", sure=3600)
     if ad in depolar():
-        print("Disk hazır: %s, %s deposu oldu (%s, %d GB)." % (d["path"], ad, tur, d["size"]))
+        print("Disk hazır: %s, %s deposu oldu (%s, %d GB)." % (" ve ".join(yollar), ad, "ZFS aynası" if len(ikili) == 2 else tur, d["size"]))
         return
     neden = (re.findall(r"^TASK ERROR: (.+)$", out + "\n" + err, re.M) or [sebep(err if err.strip() else out)])[-1][:300]
     if tam(depo_ayarlari().get(ad, {}).get("disable")):                               # Proxmox adı önceden kapalı olarak ayırır, hatada geri almaz
         kos("pvesm", "remove", ad)
-    son = next((x for x in sunucu_diskleri(False) if x["path"] == d["path"]), None)
-    if son and not son["used"] and not son["busy"]:
-        raise Hata("%s: %s" % (d["path"], neden))
-    raise Yarim("%s hazırlanamadı: %s. Disk artık boş değil; listeden sıfırlayıp yeniden deneyin." % (d["path"], neden.rstrip(".")))
+    bos = [x["path"] for x in sunucu_diskleri(False) if not x["used"] and not x["busy"]]
+    dolu = [y for y in yollar if y not in bos]
+    if not dolu:
+        raise Hata("%s: %s" % (", ".join(yollar), neden))
+    raise Yarim("%s hazırlanamadı: %s. Disk artık boş değil (%s); listeden sıfırlayıp yeniden deneyin." % (", ".join(yollar), neden.rstrip("."), ", ".join(dolu)))
 
 
 def disk_sifirla(i):
