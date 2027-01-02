@@ -1,0 +1,17 @@
+# Sunucunun kullanılmayan diskini siler; sonra yeniden okur.
+- name: Wipe the disk
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Wipe the disk
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: disksifirla
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.host_disk_wipe"
