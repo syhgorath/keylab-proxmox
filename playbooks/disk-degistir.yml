@@ -1,0 +1,17 @@
+# ZFS havuzunun sorunlu diskinin yerine boş diski koyar; sonra yeniden okur.
+- name: Replace the disk
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Replace the disk
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: diskdegistir
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_result: "SSHPOCKET_RESULT proxmox.pool_disk_replace"

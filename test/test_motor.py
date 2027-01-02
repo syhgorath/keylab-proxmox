@@ -59,13 +59,19 @@ if me == "pvesm" and a[0] == "remove":
 if me == "umount": bit(rc=s.get("umountrc", 0))
 if me == "pvesm": bit(b + "/iso/" + a[1].split("/")[1])
 if me == "lvs": bit(s.get("lvs", "  root,\n  data,\n  vm-101-disk-0,data\n"))
-if me == "zpool" and a[0] == "status": ol("yok") if s.get("zdurumsuz") else bit(s.get("zdurum", "no pools available"))
+if me == "zpool" and a[0] == "status": ol("yok") if s.get("zdurumsuz") else bit(s.get("zdurum", "no pools available") if "g" not in a[1] else "\n".join(re.sub(r"^(\t +)\S+", lambda m, n=n: m[1] + str(9000 + n), x) for n, x in enumerate(s.get("zdurum", "no pools available").split("\n"))) + s.get("zfazla", ""))
+if me == "zpool" and a[0] == "replace":
+    h, yeni = s.get("degismez"), os.path.realpath(b + a[3])[len(os.path.realpath(b)):]
+    if h != "once" and not s.get("diskdolu"): next(d for d in s["diskler"] if d["devpath"] == yeni)["used"] = "ZFS"
+    if h: sys.stderr.write("cannot replace: device is too small\n"); bit(rc=1)
+    s["zpool"] = s.get("zpool", "") + "%s\t9G\n\t%s1\t9G\n" % (a[1], yeni); bit()
 if me == "zpool": bit(s.get("zpool", ""))
 if me == "zfs": bit(s.get("zfs", ""))
 if me == "pvesh" and a[0] == "delete" and "/disks/" in a[1]:
     if s.get("yokolmaz"): print("TASK ERROR: target is busy"); bit()
     ad = s["ayarlar"][-1]["storage"]; s["ayarlar"].pop(); s["depo"] = [d for d in s["depo"] if d["storage"] != ad]
     if not s.get("diskdolu"): s["diskler"][2].pop("used")
+    s["zpool"] = ""
     bit("UPID:x")
 if me == "pvesh" and a[1].endswith("/content") and "--content" not in a: bit(s.get("icerik", []))
 if me == "pvs": bit("".join("  %s %s\n" % tuple(x) for x in s.get("pvs", [["/dev/sda3", "pve"]])))
@@ -264,7 +270,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return p.returncode, p.stdout, p.stderr
 
     def degistirdi():
-        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|pvesm free|pvesh delete|pvesh set|pvesm (add|set|remove)|umount|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
+        return [c for c in calls().splitlines() if re.match(r"(vzdump|qmrestore|pveam|systemd-run|apt-get (update|-y)|pvesh create|zpool replace|pvesm free|pvesh delete|pvesh set|pvesm (add|set|remove)|umount|(qm|pct) (clone|unlink|create|start|set|destroy|stop|shutdown|reboot|snapshot|rollback|delsnapshot|restore|resize))\b", c)] + [str(f.name) for f in (b / "iso").iterdir()]
 
     def kurulu(x=None, vmx=None, **kw):
         setup(**kw)
@@ -1021,6 +1027,39 @@ with tempfile.TemporaryDirectory() as tmp:
             check("ZFS: " + ad_, beklenen, [(h["name"], h["state"], h["resilver"], h["lost"], [tuple(x[k] for k in ("path", "state", "errors", "disk")) for x in h["bad"]]) for h in havuzlar()])
         setup(zdurumsuz=True)
         check("ZFS okunamazsa null, okuma sürer", None, havuzlar())
+        KAYIP = ["  mirror-0  DEGRADED  0  0  0", "    /dev/sdc1  ONLINE  0  0  0", "    1234567890  UNAVAIL  0  0  0  was /dev/sdb1"]
+
+        def bozuk(satirlar=KAYIP, durum="DEGRADED", tarama="none requested", **kw):
+            setup(zdurum=havuz("ayna", durum, satirlar, tarama), **kw)
+            o = json.loads(run("oku")[1])
+            (b / "cagri").write_text("")
+            return o["pools"][0], "havuz=ayna eski=%s disk=/dev/sdb kimlik=%s" % ((o["pools"][0]["bad"] or [{"guid": "1"}])[-1]["guid"], next(d["id"] for d in o["hostDisks"] if d["path"] == "/dev/sdb"))
+        h, D = bozuk()
+        check("sorunlu diskin numarası, gereken boyut", (100 * GIB, False, True), (h["need"], h["root"], h["bad"][0]["guid"].startswith("90")))
+        check("disk değiştirme kalıcı adla başlar", (0, ["zpool replace ayna %s /dev/disk/by-id/ata-yeni" % h["bad"][0]["guid"]], True), (lambda x: (x[0], degistirdi(), "eşitleme başladı" in x[1]) if x[0] == 0 else x)(run("diskdegistir", ayar=D)))
+        for ad_, kw, degisim, aranan in (("sağlam havuz", {"satirlar": KAYIP[:2], "durum": "ONLINE"}, None, "artık yok"), ("başka havuz", {}, ("havuz=ayna", "havuz=rpool"), "artık yok"), ("sağlam diskin numarası", {}, ("eski=90", "eski=80"), "artık yok"), ("numarasız", {}, ("eski=", "x="), "anlaşılamadı"),
+                                         ("eşitleme sürüyor", {"tarama": "resilver in progress since x"}, None, "eşitleniyor"), ("ulaşılamayan havuz", {"durum": "SUSPENDED"}, None, "ulaşılamıyor"), ("disk kimliği değişmiş", {}, ("kimlik=", "kimlik=0"), "değişmiş"), ("dolu disk", {"zpool": "baska\t1G\n\t/dev/sdb1\t1G\n"}, None, "boş değil"),
+                                         ("yedek disk", {"satirlar": [*KAYIP[:2], "spares", "  /dev/sda9  UNAVAIL"]}, ("eski= ", "eski=1 "), "artık yok"), ("numaralar eşleşmiyor", {"zfazla": "\nx"}, ("eski=1234567890", "eski=1"), "artık yok"), ("okunamıyor", {}, "zdurumsuz", "okunamadı")):
+            _, A = bozuk(**kw)
+            if degisim == "zdurumsuz":
+                degis(zdurumsuz=True)
+            elif degisim:
+                A = A.replace(*degisim)
+            red("disk değiştirme: " + ad_, "diskdegistir", aranan, ayar=A)
+        (b / "proc/mounts").write_text("ayna/ROOT/pve-1 / zfs rw 0 0\n")
+        h, A = bozuk()
+        check("açılış havuzu tanınır", True, h["root"])
+        red("disk değiştirme: açılış havuzu", "diskdegistir", "açılış havuzu", ayar=A)
+        (b / "proc/mounts").unlink()
+        _, A = bozuk()
+        g = state()["diskler"]
+        g[1]["size"] = 931 * GIB
+        g[2]["size"] = 931 * GIB + 16 * 1024 ** 2 + 1
+        degis(diskler=g)
+        red("disk değiştirme: küçük disk", "diskdegistir", "küçük", ayar=A)
+        for h_, beklenen in (("once", (1, True, False)), ("yarida", (3, True, True))):
+            _, A = bozuk(degismez=h_)
+            check("disk değiştirme ZFS'te düşerse: " + h_, beklenen, (lambda x: (x[0], "havuz olduğu gibi duruyor: cannot replace: device is too small" in x[2], "önce sıfırlayın" in x[2]))(run("diskdegistir", ayar=A)))
 
         print("-- depoyu diskiyle silme")
         DEPOLAR = {"ext4": {"type": "dir", "path": "/mnt/pve/yedek-1"}, "lvm": {"type": "lvmthin", "vgname": "yedek-1", "thinpool": "yedek-1"}, "zfs": {"type": "zfspool", "pool": "yedek-1"}}
@@ -1290,11 +1329,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
         for k in ("sdb", "sdc"):
             (b / "dev" / k).touch()
-        degis(zfs="zhavuz\n", zpool="zhavuz\t9G\n\t/dev/sdb\t9G\n", diskdolu=True, ayarlar=[*state()["ayarlar"], {"storage": "zhavuz", "type": "zfspool", "pool": "zhavuz"}], depo=[*state()["depo"], {"storage": "zhavuz", "type": "zfspool", "active": 1, "content": "images"}])
+        degis(zdurum="  pool: ayna\n state: DEGRADED\n\t  /dev/sdx1  FAULTED  0  0  0\n", zfs="zhavuz\n", zpool="zhavuz\t9G\n\t/dev/sdb\t9G\n", diskdolu=True, ayarlar=[*state()["ayarlar"], {"storage": "zhavuz", "type": "zfspool", "pool": "zhavuz"}], depo=[*state()["depo"], {"storage": "zhavuz", "type": "zfspool", "active": 1, "content": "images"}])
         kimlik = lambda d, seri, model, gb, used: hashlib.sha256(f"|/dev/{d}|{seri}||{model}|{gb * GIB}|{used}".encode()).hexdigest()[:16]  # noqa: E731
         for ad, kw, bekle in (("durum.yml", {}, "proxmox.status konuk=3 calisan=2"), ("guc.yml", {"proxmox_guest": "vm 105 web1", "proxmox_power": "shutdown"}, "proxmox.power konuk=3 calisan=1"), ("snapshot.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "yeni"}, "proxmox.snapshot konuk=3"), ("snapshot-don.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_rollback konuk=3"),
                                ("ayarla.yml", {"proxmox_guest": "vm 101 eski", "proxmox_setting": "acilis=1"}, "proxmox.settings konuk=3"), ("disk-ekle.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "disk=5", "proxmox_store": "local-lvm"}, "proxmox.disk_add konuk=3"),
-                               ("depo-yok-et.yml", {"proxmox_setting": "ad=zhavuz yedek=0"}, "proxmox.storage_destroy konuk=3"), ("disk-hazirla.yml", {"proxmox_setting": "disk=/dev/sdb kimlik=%s tur=zfs ad=disk1" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.host_disk_init konuk=3"), ("disk-sifirla.yml", {"proxmox_setting": "disk=/dev/sdc kimlik=%s" % kimlik("sdc", "S3", "ESKI", 100, "ntfs")}, "proxmox.host_disk_wipe konuk=3"),
+                               ("depo-yok-et.yml", {"proxmox_setting": "ad=zhavuz yedek=0"}, "proxmox.storage_destroy konuk=3"), ("disk-degistir.yml", {"proxmox_setting": "havuz=ayna eski=9002 disk=/dev/sdb kimlik=%s" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.pool_disk_replace konuk=3"), ("disk-hazirla.yml", {"proxmox_setting": "disk=/dev/sdb kimlik=%s tur=zfs ad=disk1" % kimlik("sdb", "S2", "YENI", 931, "")}, "proxmox.host_disk_init konuk=3"), ("disk-sifirla.yml", {"proxmox_setting": "disk=/dev/sdc kimlik=%s" % kimlik("sdc", "S3", "ESKI", 100, "ntfs")}, "proxmox.host_disk_wipe konuk=3"),
                                ("ag-ekle.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "ag=vmbr0"}, "proxmox.net_add konuk=3"), ("ag-ayarla.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01 bagli=0"}, "proxmox.net_set konuk=3"), ("ag-sil.yml", {"proxmox_guest": "vm 105 web1", "proxmox_setting": "kart=net0 mac=BC:24:11:AA:00:01"}, "proxmox.net_delete konuk=3"), ("depo-ekle.yml", {"proxmox_setting": "ad=nas sunucu=192.0.2.9 yol=/yedek icerik=backup"}, "proxmox.storage_add konuk=3"), ("depo-ayarla.yml", {"proxmox_setting": "ad=nas icerik=backup,iso"}, "proxmox.storage_set konuk=3"), ("depo-kaldir.yml", {"proxmox_setting": "ad=nas"}, "proxmox.storage_remove konuk=3"), ("zaman-ekle.yml", {"proxmox_schedule": "gun=her saat=03:00 sakla=7 konuk=hepsi", "proxmox_store": "local"}, "proxmox.backup_schedule konuk=3"), ("zaman-ac.yml", {"proxmox_schedule": "keylab-1", "proxmox_setting": "acik=0"}, "proxmox.backup_schedule_set konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=1"}, "proxmox.backup_protect konuk=3"), ("yedek-koru.yml", {"proxmox_backup": Y101, "proxmox_setting": "koru=0"}, "proxmox.backup_protect konuk=3"), ("zaman-sil.yml", {"proxmox_schedule": "keylab-1"}, "proxmox.backup_schedule_delete konuk=3"),
                                ("iso-sil.yml", {"proxmox_iso": "local:iso/ubuntu-26.04-live-server-amd64.iso"}, "proxmox.iso_delete konuk=3"), ("snapshot-sil.yml", {"proxmox_guest": "vm 101 eski", "proxmox_snapshot": "ilk"}, "proxmox.snapshot_delete konuk=3"), ("yedek-al.yml", {"proxmox_guest": "vm 101 eski", "proxmox_store": "local"}, "proxmox.backup konuk=3"), ("yedek-sil.yml", {"proxmox_backup": Y101}, "proxmox.backup_delete konuk=3"), ("yedek-ac.yml", {"proxmox_backup": Y777, "proxmox_store": "local-lvm"}, "proxmox.backup_restore konuk=4"),
                                ("boyut.yml", {"proxmox_guest": "vm 101 eski", "proxmox_size": "cekirdek=1"}, "proxmox.resize konuk=4"),
