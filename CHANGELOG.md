@@ -14,7 +14,7 @@ KeyLab 4.0.18 ya da üstü gerekir.
 - **ISO indirme (`iso_download`):** en yeni Ubuntu Server ISO'sunu seçilen depoya indirir, özetini doğrular.
 - **ISO silme (`iso_delete`):** Ubuntu Server ISO'sunu siler; bir VM'e takılıysa ya da bir snapshot'ta kullanılıyorsa silmez ve hangisi olduğunu yazar.
 - **Ayarlar (`settings`):** sunucuyla birlikte başlama, var olan container'ın adresi (DHCP ya da sabit IP), VM'e ISO takma ve çıkarma.
-- **Ek disk (`disk_add`):** container'a ve KeyLab'ın kurduğu açık VM'e seçilen klasöre bağlı disk, diğer VM'lere boş disk ekler.
+- **Ek disk (`disk_add`):** container'a ve KeyLab'ın kurduğu açık VM'e seçilen klasöre bağlı disk, diğer VM'lere boş disk ekler. VM kapatılmadan bağlanır; yarıda kalan disk yeniden denemede kullanılır.
 - **Ek disk silme (`disk_delete`):** kapalı konuğun ek diskini siler; açılış diskine ve snapshot'ta geçen diske dokunmaz.
 - **ZFS disk değiştirme (`pool_disk_replace`):** havuzun sorunlu diskinin yerine boş diski koyar, eşitlemeyi başlatır. Sunucunun açılış havuzuna dokunmaz.
 - **ZFS havuz sağlığı:** okuma, havuzların durumunu, bozulan ya da hata veren diskleri ve süren eşitlemeyi de yazar.
