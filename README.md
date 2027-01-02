@@ -33,7 +33,10 @@
 | `settings` | değiştirir | e/h | sunucuyla birlikte başlama, container adresi, VM'e takılı ISO |
 | `disk_add` | değiştirir | e/h | yeni, boş disk ekler |
 | `disk_delete` | **geri alınamaz** | sunucu adı yazılır | kapalı konuğun ek diskini siler |
-| `storage_add` | değiştirir | e/h | NFS deposu ekler |
+| `storage_add` | değiştirir | e/h | NFS, parolasız SMB ya da klasör deposu ekler |
+| `storage_add_smb` | değiştirir | e/h | Kullanıcılı SMB deposu ekler; parola terminalde sorulur |
+| `storage_set` | değiştirir | e/h | Deponun içeriğini değiştirir, açar ya da kapatır |
+| `storage_remove` | değiştirir | e/h | Depoyu Proxmox'tan kaldırır; dosyalar durur |
 | `clone` | değiştirir | e/h | kapalı konuğun tam kopyasını açar |
 | `backup_schedule` | değiştirir | e/h | zamanlanmış yedek açar |
 | `backup_schedule_delete` | değiştirir | e/h | zamanlamayı siler, yedekler durur |

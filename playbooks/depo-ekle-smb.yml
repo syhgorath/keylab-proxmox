@@ -1,0 +1,35 @@
+# Kullanıcılı SMB paylaşımını depo olarak ekler. Sıra: denetle → parola sor → ekle → yeniden oku.
+# Parola ikinci oyunda sorulur: denetim başarısızsa hiç sorulmaz.
+- name: Check the request
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check the request
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: depodenetle
+
+- name: Add the SMB storage
+  hosts: proxmox
+  become: true
+  gather_facts: false
+  vars_prompt:
+    - name: proxmox_password
+      prompt: "SMB kullanıcısının parolası (yazarken görünmez)"
+      private: true
+      unsafe: true                     # parolada {{ olabilir: şablon sayılmaz
+  tasks:
+    - name: Add the SMB storage
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_is: depoeklesmb
+
+    - name: Read Proxmox
+      ansible.builtin.include_role:
+        name: proxmox_motor
+      vars:
+        proxmox_password: ""
+        proxmox_result: "SSHPOCKET_RESULT proxmox.storage_add_smb"
